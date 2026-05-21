@@ -78,14 +78,14 @@ echo "=========================================="
 get_conda_env_path
 
 # Create conda environment at the chosen path
-echo "Creating Python 3.8 environment at '$CONDA_ENV_PATH'..."
-$CONDA_CMD create --prefix "$CONDA_ENV_PATH" python=3.8 -y
+# echo "Creating Python 3.8 environment at '$CONDA_ENV_PATH'..."
+# $CONDA_CMD create --prefix "$CONDA_ENV_PATH" python=3.8 -y
 
 source "$CONDA_BASE/etc/profile.d/conda.sh"
 
 # Activate environment
 conda activate "$CONDA_ENV_PATH"
-
+echo $CONDA_ENV_PATH
 echo ""
 echo "=========================================="
 echo "Installing IsaacGym TacSL"
