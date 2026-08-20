@@ -44,6 +44,53 @@ The installation script will:
 - Install ManiFeel and all dependencies
 ---
 
+### Run directly with Conda (without Apptainer)
+
+If your local Conda environment has completed the installation above, you can run
+training and evaluation without Apptainer. Activate the environment first; the
+launcher intentionally does not guess its name or location:
+
+```bash
+conda activate /path/to/miniforge/envs/manifeel
+export LD_LIBRARY_PATH=${CONDA_PREFIX}/lib:${LD_LIBRARY_PATH}
+cd /path/to/manifeel
+```
+
+Experiment parameters live in one YAML profile. The USB vision example is
+`scripts/configs/usb_vision.yaml`; copy `scripts/configs/task_template.yaml` to
+create a profile for another task. All paths in a profile are relative to the
+repository root.
+
+```bash
+# Validate a profile and print the final training command without running it.
+bash scripts/run.sh --dry-run train scripts/configs/usb_vision.yaml
+
+# Train.
+bash scripts/run.sh train scripts/configs/usb_vision.yaml
+
+# The default eval.checkpoint points to the final checkpoint from this profile.
+# Edit it when evaluating a different checkpoint.
+bash scripts/run.sh eval scripts/configs/usb_vision.yaml
+```
+
+The profile controls the task, dataset, Isaac Gym configuration, output paths,
+W&B project/mode, training hyperparameters, checkpoint, and arbitrary Hydra
+overrides. Set `train.wandb_mode: offline` when W&B credentials or network
+access are unavailable. Evaluation refuses to replace an existing output
+directory; explicitly request replacement only when intended:
+
+```bash
+bash scripts/run.sh --force eval scripts/configs/usb_vision.yaml
+```
+
+To add a new task that is already registered in ManiFeel, copy the template and
+set `common.task`, `common.dataset_path`, and `common.isaacgym_config`. A truly
+new simulator task must first be implemented and registered under
+`manifeel/config/task/` and the Isaac Gym task code; the profile only selects and
+configures registered tasks.
+
+---
+
 ## 2. Download ManiFeel dataset
 
 Download and unzip the ManiFeel dataset for your target task from [here](https://huggingface.co/datasets/purdue-mars/manifeel/tree/main/data) and place it inside the `manifeel/data` directory of the `manifeel` repository. If the `data` directory does not exist, please create it.

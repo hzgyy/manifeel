@@ -1,0 +1,27 @@
+# Copy this file for a new registered ManiFeel task and edit the values below.
+# Paths are relative to the ManiFeel repository root.
+common:
+  experiment_name: my_task_experiment
+  # Name of an existing manifeel/config/task/<name>.yaml configuration.
+  task: vision_wrist
+  dataset_path: data/my_task_dataset
+  isaacgym_config: isaacgym_config_usb.yaml
+
+train:
+  config_name: train_diffusion_workspace.yaml
+  device: cuda:0
+  seed: 42
+  num_epochs: 1000
+  num_demos: 50
+  output_dir: data/outputs/${common.experiment_name}/${train.seed}
+  wandb_project: manifeel
+  wandb_mode: online
+  # Any valid Hydra dotlist overrides can be added without changing scripts.
+  hydra_overrides: []
+
+eval:
+  # Change this when evaluating a checkpoint other than the final training checkpoint.
+  checkpoint: ${train.output_dir}/checkpoints/latest.ckpt
+  device: ${train.device}
+  output_dir: data/evaluations/${common.experiment_name}/${train.seed}
+  hydra_overrides: []
