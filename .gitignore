@@ -196,3 +196,7 @@ logs/
 __pycache__/
 *.pyc
 assets/industreal/mesh/TVB_mesh/car1.obj
+
+# task configs
+scripts/configs/local/
+scripts/configs/*.local.yaml
