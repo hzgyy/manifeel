@@ -8,9 +8,13 @@ common:
   isaacgym_config: isaacgym_config_usb.yaml
 
 device:
-  # Physical GPU ordinal used for PyTorch, PhysX, RL tensors, and rendering.
+  # CUDA GPU ordinal used for PyTorch, PhysX, and RL tensors.
+  # Match this GPU's UUID to vulkaninfo to find graphics_device_id below.
   # Do not set CUDA_VISIBLE_DEVICES when this block is present.
   gpu_index: 0
+  # Vulkan physical-device ordinal used by Isaac Gym camera rendering.
+  # This is not necessarily the same number as gpu_index.
+  graphics_device_id: 0
 
 train:
   config_name: train_diffusion_workspace.yaml

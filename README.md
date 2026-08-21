@@ -89,15 +89,29 @@ new simulator task must first be implemented and registered under
 `manifeel/config/task/` and the Isaac Gym task code; the profile only selects and
 configures registered tasks.
 
-The template's `device.gpu_index` is the single device setting for PyTorch
-training/evaluation and Isaac Gym's PhysX, RL tensor, and graphics devices. For
-example, keep `gpu_index: 0` locally and change that one field to `gpu_index: 1`
-in the profile copied to a server through SFTP. These local profiles are ignored
-by Git. This uses physical GPU ordinals, so do **not** prefix the command with
-`CUDA_VISIBLE_DEVICES=...`; if that variable is already set, run
-`unset CUDA_VISIBLE_DEVICES` before launching. Existing profiles without the
-`device` block continue to use their `train.device` and `eval.device` values and
-leave the tracked Isaac Gym configuration unchanged.
+The template's `device` block keeps machine-specific GPU selection in the
+ignored local profile:
+
+```yaml
+device:
+  gpu_index: 1             # CUDA: PyTorch, PhysX, and RL tensors
+  graphics_device_id: 3    # Vulkan: Isaac Gym camera rendering
+```
+
+`gpu_index` and `graphics_device_id` are different device namespaces. Find the
+Vulkan value by matching the GPU UUID from `nvidia-smi` with `vulkaninfo
+--summary`; do **not** assume the two ordinals are equal. For example, on a
+machine whose Vulkan device 1 is the llvmpipe CPU renderer, CUDA GPU 1 may map
+to Vulkan graphics device 3. Keep the matching values in the profile copied
+through SFTP; the local profiles are ignored by Git.
+
+Do **not** prefix these commands with `CUDA_VISIBLE_DEVICES=...`; CUDA ordinal
+remapping does not remap Vulkan device ordinals. If it is already set, run
+`unset CUDA_VISIBLE_DEVICES` before launching. If the Vulkan ICD, driver, or
+llvmpipe availability changes, rebuild the mapping from UUIDs and update the
+local profile. Existing profiles without the `device` block continue to use
+their `train.device` and `eval.device` values and leave the tracked Isaac Gym
+configuration unchanged.
 
 Checkpoint saving is controlled by `train.checkpoint_mode`. The default `full`
 mode saves the model, EMA model, optimizer, and training state so training can

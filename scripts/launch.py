@@ -20,7 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 REQUIRED_SECTIONS = {"common", "train", "eval"}
 
 ALLOWED_KEYS = {
-    "device": {"gpu_index"},
+    "device": {"gpu_index", "graphics_device_id"},
     "common": {"experiment_name", "task", "dataset_path", "isaacgym_config"},
     "train": {
         "config_name",
@@ -187,10 +187,15 @@ def load_profile(profile_path: str) -> Dict[str, Any]:
         gpu_index = _expect_int(device, "gpu_index")
         if gpu_index < 0:
             raise ProfileError("device.gpu_index must not be negative")
+        graphics_device_id = _expect_int(device, "graphics_device_id")
+        if graphics_device_id < 0:
+            raise ProfileError("device.graphics_device_id must not be negative")
         if os.environ.get("CUDA_VISIBLE_DEVICES", "").strip():
             raise ProfileError(
-                "device.gpu_index uses physical GPU ordinals, but CUDA_VISIBLE_DEVICES is set. "
-                "Run 'unset CUDA_VISIBLE_DEVICES' and retry."
+                "device.gpu_index uses physical CUDA ordinals and "
+                "device.graphics_device_id uses Vulkan ordinals, but "
+                "CUDA_VISIBLE_DEVICES is set. CUDA remapping does not remap Vulkan "
+                "devices; run 'unset CUDA_VISIBLE_DEVICES' and retry."
             )
         device_string = f"cuda:{gpu_index}"
         train["device"] = device_string
@@ -207,10 +212,11 @@ def isaacgym_overrides(profile: Dict[str, Any]) -> List[str]:
     if device is None or not _uses_isaacgym_runner(profile["common"]["task"]):
         return []
     gpu_index = device["gpu_index"]
+    graphics_device_id = device["graphics_device_id"]
     return [
         f"sim_device=cuda:{gpu_index}",
         f"rl_device=cuda:{gpu_index}",
-        f"graphics_device_id={gpu_index}",
+        f"graphics_device_id={graphics_device_id}",
     ]
 
 
