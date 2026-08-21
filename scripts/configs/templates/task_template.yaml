@@ -29,4 +29,6 @@ eval:
   # Change this when evaluating a checkpoint other than the final training checkpoint.
   checkpoint: ${train.output_dir}/checkpoints/latest.ckpt
   output_dir: data/evaluations/${common.experiment_name}/${train.seed}
-  hydra_overrides: []
+  hydra_overrides:
+    # Reproduce or change the batch of randomized simulation initial states.
+    # - task.env_runner.test_start_seed=100000
