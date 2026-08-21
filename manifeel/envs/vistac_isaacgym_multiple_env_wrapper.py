@@ -328,6 +328,16 @@ class MultipleIsaacEnvWrapper():
                     # Keep the original space for non-Box types
                     updated_observation_space[key] = space
 
+        # Some visual modalities are generated in _transform_obs_data rather
+        # than supplied by Isaac Gym. They still must be declared here because
+        # MultiStepWrapper uses observation_space to decide which keys to stack.
+        for key, attr in self.cfg['shape_meta']['obs'].items():
+            if attr.get('type', 'low_dim') == 'rgb' and key in self.task_obs_keys and key not in updated_observation_space:
+                updated_observation_space[key] = spaces.Box(
+                    low=np.float32(-np.inf), high=np.float32(np.inf),
+                    shape=tuple(attr['shape']), dtype=np.float32
+                )
+
         if 'state' in self.task_obs_keys:
             updated_observation_space['state'] = spaces.Box(
                             low=np.float32(-np.inf), high=np.float32(np.inf), 
