@@ -2,7 +2,6 @@ import gym
 import numpy as np
 import pathlib
 from diffusion_policy.real_world.video_recorder import VideoRecorder
-import wandb.sdk.data_types.video as wv
 
 class VideoRecordingWrapper(gym.Wrapper):
     def __init__(self, 
@@ -14,6 +13,7 @@ class VideoRecordingWrapper(gym.Wrapper):
             mode='rgb_array',
             file_paths=list(),
             steps_per_render=1,
+            video_prefix=None,
             **kwargs
         ):
         """
@@ -26,6 +26,7 @@ class VideoRecordingWrapper(gym.Wrapper):
         self.render_kwargs = kwargs
         self.steps_per_render = steps_per_render
         self.file_paths = file_paths
+        self.video_prefix = video_prefix
         
         assert (n_records <= self.num_envs)
         # Generate record mask
@@ -45,15 +46,20 @@ class VideoRecordingWrapper(gym.Wrapper):
         ]
         self.step_count = 0
 
+    def set_video_prefix(self, video_prefix):
+        """Set the deterministic prefix used for videos created by the next reset."""
+        self.video_prefix = video_prefix
+
     def reset(self, **kwargs):
         obs = super().reset(**kwargs)
 
         # create filepaths
+        video_prefix = self.video_prefix or 'rollout'
         self.file_paths = [
             pathlib.Path(self.output_dir).joinpath(
-                'media', wv.util.generate_id() + ".mp4")
+                'media', f"{video_prefix}_env{env_index:03d}.mp4")
             if use_recorder else None
-            for use_recorder in self.record_mask
+            for env_index, use_recorder in enumerate(self.record_mask)
         ]
         self.file_paths[0].parent.mkdir(parents=False, exist_ok=True)
         self.file_paths = [str(path) if path else None for path in self.file_paths]

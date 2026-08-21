@@ -53,22 +53,24 @@ class ManifeelRunner(BaseImageRunner):
             isaacgym_cfg.num_envs = n_test
         
         steps_per_render = max(10 // fps, 1)
+        video_wrapper = VideoRecordingWrapper(
+                MultipleIsaacEnvWrapper(isaacgym_cfg),
+                output_dir=output_dir,
+                n_records=n_test_vis,
+                fps=fps,
+                crf=crf,
+                file_paths=None,
+                steps_per_render=steps_per_render
+        )
         env = MultiStepWrapper(
-                VideoRecordingWrapper(
-                        MultipleIsaacEnvWrapper(isaacgym_cfg),
-                        output_dir=output_dir,
-                        n_records=n_test_vis,
-                        fps=fps,
-                        crf=crf,
-                        file_paths=None,
-                        steps_per_render=steps_per_render
-                ),
+                video_wrapper,
                 n_obs_steps=n_obs_steps,
                 n_action_steps=n_action_steps,
                 max_episode_steps=max_steps
         )
 
         self.env = env
+        self.video_wrapper = video_wrapper
         self.test_seed = test_start_seed
         self.fps = fps
         self.crf = crf
@@ -79,7 +81,10 @@ class ManifeelRunner(BaseImageRunner):
         self.tqdm_interval_sec = tqdm_interval_sec
         self.tactile_size = tactile_size
     
-    def run(self, policy: BaseImagePolicy):
+    def run(self, policy: BaseImagePolicy, video_prefix=None):
+        if video_prefix is None:
+            video_prefix = f"eval_seed{self.test_seed}"
+        self.video_wrapper.set_video_prefix(video_prefix)
         device = policy.device
         dtype = policy.dtype
         env = self.env

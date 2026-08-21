@@ -113,6 +113,22 @@ This saves only the policy used by evaluation (`ema_model` when
 substantially reduces checkpoint size while remaining compatible with
 `bash scripts/run.sh eval ...`.
 
+Simulation eval uses `task.env_runner.test_start_seed` to seed its randomized
+initial-state batch. Add it to `eval.hydra_overrides` to reproduce a batch or
+compare a checkpoint on a different one:
+
+```yaml
+eval:
+  hydra_overrides:
+    - task.env_runner.test_start_seed=100000
+```
+
+Recorded videos have deterministic names: training rollout videos use
+`train_epoch0000_env000.mp4`, while independent eval videos use
+`eval_seed100000_env000.mp4`. `n_test_vis` records the first N parallel
+environments. For USB vision tasks, `test/mean_score` is the success rate: each
+environment contributes 1 if it succeeds during the rollout and 0 otherwise.
+
 ---
 
 ## 2. Download ManiFeel dataset
