@@ -9,9 +9,9 @@ Usage:
 
 Examples:
   conda activate /path/to/miniforge/envs/manifeel
-  bash scripts/run.sh train scripts/configs/usb_vision.yaml
-  bash scripts/run.sh eval scripts/configs/usb_vision.yaml
-  bash scripts/run.sh --dry-run train scripts/configs/usb_vision.yaml
+  bash scripts/run.sh train scripts/configs/local/usb_vision.yaml
+  bash scripts/run.sh eval scripts/configs/local/usb_vision.yaml
+  bash scripts/run.sh --dry-run train scripts/configs/local/usb_vision.yaml
 
 Options:
   --dry-run  Print the command after validating the YAML, without running it.

@@ -34,13 +34,17 @@ class ManifeelRunner(BaseImageRunner):
             crf=22,
             past_action=False,
             tqdm_interval_sec=5.0,
-            tactile_size=[256,256]
+            tactile_size=[256,256],
+            isaacgym_overrides=None,
         ):
         super().__init__(output_dir)
 
         # obtain config for isaacgym environment
         # path relative to Gym's Hydra search path (cfg dir)
-        isaacgym_cfg = hydra.compose(config_name=isaacgym_cfg_name)
+        isaacgym_cfg = hydra.compose(
+            config_name=isaacgym_cfg_name,
+            overrides=list(isaacgym_overrides or []),
+        )
         isaacgym_cfg['shape_meta'] = OmegaConf.create(shape_meta)
 
         if n_test is not None:

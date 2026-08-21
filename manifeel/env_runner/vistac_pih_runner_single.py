@@ -66,13 +66,17 @@ class ManifeelRunner(BaseImageRunner):
             crf=22,
             past_action=False,
             tqdm_interval_sec=5.0,
-            n_envs=None
+            n_envs=None,
+            isaacgym_overrides=None,
         ):
         super().__init__(output_dir)
 
         # obtain config for isaacgym environment
         config_path = 'isaacgym_config.yaml'  # relative to Gym's Hydra search path (cfg dir)
-        isaacgym_cfg = hydra.compose(config_name=config_path)
+        isaacgym_cfg = hydra.compose(
+            config_name=config_path,
+            overrides=list(isaacgym_overrides or []),
+        )
 
         isaacgym_env = get_isaacgym_env(isaacgym_cfg)
 

@@ -7,9 +7,13 @@ common:
   dataset_path: data/my_task_dataset
   isaacgym_config: isaacgym_config_usb.yaml
 
+device:
+  # Physical GPU ordinal used for PyTorch, PhysX, RL tensors, and rendering.
+  # Do not set CUDA_VISIBLE_DEVICES when this block is present.
+  gpu_index: 0
+
 train:
   config_name: train_diffusion_workspace.yaml
-  device: cuda:0
   seed: 42
   num_epochs: 1000
   num_demos: 50
@@ -22,6 +26,5 @@ train:
 eval:
   # Change this when evaluating a checkpoint other than the final training checkpoint.
   checkpoint: ${train.output_dir}/checkpoints/latest.ckpt
-  device: ${train.device}
   output_dir: data/evaluations/${common.experiment_name}/${train.seed}
   hydra_overrides: []

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import shlex
 import subprocess
 import sys
@@ -15,7 +17,10 @@ from omegaconf import OmegaConf
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+REQUIRED_SECTIONS = {"common", "train", "eval"}
+
 ALLOWED_KEYS = {
+    "device": {"gpu_index"},
     "common": {"experiment_name", "task", "dataset_path", "isaacgym_config"},
     "train": {
         "config_name",
@@ -29,6 +34,13 @@ ALLOWED_KEYS = {
         "hydra_overrides",
     },
     "eval": {"checkpoint", "device", "output_dir", "hydra_overrides"},
+}
+
+ISAACGYM_RUNNER_TARGETS = {
+    "manifeel.env_runner.vistac_pih_runner.ManifeelRunner",
+    "manifeel.env_runner.vistac_pih_runner_unit.ManifeelRunner",
+    "manifeel.env_runner.vistac_pih_runner_fix_ori.ManifeelRunner",
+    "manifeel.env_runner.vistac_pih_runner_single.ManifeelRunner",
 }
 
 
@@ -71,7 +83,32 @@ def _expect_override_list(section: Dict[str, Any], field: str) -> List[str]:
     return value
 
 
-def load_profile(profile_path: str) -> Dict[str, Dict[str, Any]]:
+def _uses_isaacgym_runner(task_name: str) -> bool:
+    """Return whether the selected task instantiates one of our simulation runners."""
+    task_config = REPO_ROOT / "manifeel" / "config" / "task" / f"{task_name}.yaml"
+    if not task_config.is_file():
+        return False
+    try:
+        task = OmegaConf.to_container(OmegaConf.load(task_config), resolve=False)
+    except Exception:
+        return False
+    if not isinstance(task, dict):
+        return False
+    env_runner = task.get("env_runner")
+    return isinstance(env_runner, dict) and env_runner.get("_target_") in ISAACGYM_RUNNER_TARGETS
+
+
+def _validate_device_override(overrides: List[str], section_name: str) -> None:
+    protected = ("training.device=", "+training.device=", "task.env_runner.isaacgym_overrides=", "+task.env_runner.isaacgym_overrides=")
+    conflicts = [override for override in overrides if override.startswith(protected)]
+    if conflicts:
+        raise ProfileError(
+            f"{section_name}.hydra_overrides cannot set device fields when device.gpu_index is used: "
+            + ", ".join(conflicts)
+        )
+
+
+def load_profile(profile_path: str) -> Dict[str, Any]:
     profile = _as_repo_path(profile_path, "profile", must_exist=True)
     try:
         raw = OmegaConf.to_container(OmegaConf.load(profile), resolve=True)
@@ -81,13 +118,15 @@ def load_profile(profile_path: str) -> Dict[str, Dict[str, Any]]:
     if not isinstance(raw, dict):
         raise ProfileError("profile root must be a mapping")
     unknown_sections = set(raw) - set(ALLOWED_KEYS)
-    missing_sections = set(ALLOWED_KEYS) - set(raw)
+    missing_sections = REQUIRED_SECTIONS - set(raw)
     if unknown_sections:
         raise ProfileError(f"unknown profile section(s): {', '.join(sorted(unknown_sections))}")
     if missing_sections:
         raise ProfileError(f"missing profile section(s): {', '.join(sorted(missing_sections))}")
 
     for name, allowed in ALLOWED_KEYS.items():
+        if name not in raw:
+            continue
         section = raw[name]
         if not isinstance(section, dict):
             raise ProfileError(f"{name} must be a mapping")
@@ -100,14 +139,14 @@ def load_profile(profile_path: str) -> Dict[str, Dict[str, Any]]:
     evaluation = raw["eval"]
     for field in ("experiment_name", "task", "dataset_path", "isaacgym_config"):
         _expect_string(common, field)
-    for field in ("config_name", "device", "output_dir", "wandb_project", "wandb_mode"):
+    for field in ("config_name", "output_dir", "wandb_project", "wandb_mode"):
         _expect_string(train, field)
     if _expect_int(train, "seed") < 0:
         raise ProfileError("train.seed must not be negative")
     for field in ("num_epochs", "num_demos"):
         if _expect_int(train, field) <= 0:
             raise ProfileError(f"train.{field} must be greater than zero")
-    for field in ("device", "output_dir"):
+    for field in ("output_dir",):
         _expect_string(evaluation, field)
     _expect_override_list(train, "hydra_overrides")
     _expect_override_list(evaluation, "hydra_overrides")
@@ -120,10 +159,42 @@ def load_profile(profile_path: str) -> Dict[str, Dict[str, Any]]:
         raise ProfileError("eval.checkpoint must be a non-empty string or null")
     if isinstance(checkpoint, str):
         _as_repo_path(checkpoint, "eval.checkpoint")
-    return {"common": common, "train": train, "eval": evaluation}
+    device = raw.get("device")
+    if device is None:
+        _expect_string(train, "device")
+        _expect_string(evaluation, "device")
+    else:
+        gpu_index = _expect_int(device, "gpu_index")
+        if gpu_index < 0:
+            raise ProfileError("device.gpu_index must not be negative")
+        if os.environ.get("CUDA_VISIBLE_DEVICES", "").strip():
+            raise ProfileError(
+                "device.gpu_index uses physical GPU ordinals, but CUDA_VISIBLE_DEVICES is set. "
+                "Run 'unset CUDA_VISIBLE_DEVICES' and retry."
+            )
+        device_string = f"cuda:{gpu_index}"
+        train["device"] = device_string
+        evaluation["device"] = device_string
+        _validate_device_override(train["hydra_overrides"], "train")
+        _validate_device_override(evaluation["hydra_overrides"], "eval")
+
+    return {"common": common, "train": train, "eval": evaluation, "device": device}
 
 
-def hydra_overrides(profile: Dict[str, Dict[str, Any]], *, include_eval: bool = False) -> List[str]:
+def isaacgym_overrides(profile: Dict[str, Any]) -> List[str]:
+    """Build inner Isaac Gym config overrides for an explicit device profile."""
+    device = profile.get("device")
+    if device is None or not _uses_isaacgym_runner(profile["common"]["task"]):
+        return []
+    gpu_index = device["gpu_index"]
+    return [
+        f"sim_device=cuda:{gpu_index}",
+        f"rl_device=cuda:{gpu_index}",
+        f"graphics_device_id={gpu_index}",
+    ]
+
+
+def hydra_overrides(profile: Dict[str, Any], *, include_eval: bool = False) -> List[str]:
     common = profile["common"]
     train = profile["train"]
     overrides = [
@@ -142,10 +213,15 @@ def hydra_overrides(profile: Dict[str, Dict[str, Any]], *, include_eval: bool = 
     overrides.extend(train["hydra_overrides"])
     if include_eval:
         overrides.extend(profile["eval"]["hydra_overrides"])
+    gym_overrides = isaacgym_overrides(profile)
+    if gym_overrides:
+        overrides.append(
+            "+task.env_runner.isaacgym_overrides=" + json.dumps(gym_overrides, separators=(",", ":"))
+        )
     return overrides
 
 
-def training_command(profile: Dict[str, Dict[str, Any]]) -> List[str]:
+def training_command(profile: Dict[str, Any]) -> List[str]:
     return [
         sys.executable,
         str(REPO_ROOT / "train.py"),
@@ -187,6 +263,9 @@ def main() -> None:
     except ProfileError as exc:
         parser.error(str(exc))
 
+    gym_overrides = isaacgym_overrides(profile)
+    if gym_overrides:
+        print("Isaac Gym overrides:", ", ".join(gym_overrides), flush=True)
     print("+", shlex.join(command), flush=True)
     if args.dry_run:
         return

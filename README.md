@@ -56,21 +56,21 @@ export LD_LIBRARY_PATH=${CONDA_PREFIX}/lib:${LD_LIBRARY_PATH}
 cd /path/to/manifeel
 ```
 
-Experiment parameters live in one YAML profile. The USB vision example is
-`scripts/configs/usb_vision.yaml`; copy `scripts/configs/task_template.yaml` to
-create a profile for another task. All paths in a profile are relative to the
-repository root.
+Experiment parameters live in one YAML profile. Copy the tracked
+`scripts/configs/templates/task_template.yaml` into the ignored
+`scripts/configs/local/` directory to create a machine-specific profile. All
+paths in a profile are relative to the repository root.
 
 ```bash
 # Validate a profile and print the final training command without running it.
-bash scripts/run.sh --dry-run train scripts/configs/usb_vision.yaml
+bash scripts/run.sh --dry-run train scripts/configs/local/usb_vision.yaml
 
 # Train.
-bash scripts/run.sh train scripts/configs/usb_vision.yaml
+bash scripts/run.sh train scripts/configs/local/usb_vision.yaml
 
 # The default eval.checkpoint points to the final checkpoint from this profile.
 # Edit it when evaluating a different checkpoint.
-bash scripts/run.sh eval scripts/configs/usb_vision.yaml
+bash scripts/run.sh eval scripts/configs/local/usb_vision.yaml
 ```
 
 The profile controls the task, dataset, Isaac Gym configuration, output paths,
@@ -80,7 +80,7 @@ access are unavailable. Evaluation refuses to replace an existing output
 directory; explicitly request replacement only when intended:
 
 ```bash
-bash scripts/run.sh --force eval scripts/configs/usb_vision.yaml
+bash scripts/run.sh --force eval scripts/configs/local/usb_vision.yaml
 ```
 
 To add a new task that is already registered in ManiFeel, copy the template and
@@ -88,6 +88,16 @@ set `common.task`, `common.dataset_path`, and `common.isaacgym_config`. A truly
 new simulator task must first be implemented and registered under
 `manifeel/config/task/` and the Isaac Gym task code; the profile only selects and
 configures registered tasks.
+
+The template's `device.gpu_index` is the single device setting for PyTorch
+training/evaluation and Isaac Gym's PhysX, RL tensor, and graphics devices. For
+example, keep `gpu_index: 0` locally and change that one field to `gpu_index: 1`
+in the profile copied to a server through SFTP. These local profiles are ignored
+by Git. This uses physical GPU ordinals, so do **not** prefix the command with
+`CUDA_VISIBLE_DEVICES=...`; if that variable is already set, run
+`unset CUDA_VISIBLE_DEVICES` before launching. Existing profiles without the
+`device` block continue to use their `train.device` and `eval.device` values and
+leave the tracked Isaac Gym configuration unchanged.
 
 ---
 
