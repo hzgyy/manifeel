@@ -31,6 +31,7 @@ ALLOWED_KEYS = {
         "output_dir",
         "wandb_project",
         "wandb_mode",
+        "checkpoint_mode",
         "hydra_overrides",
     },
     "eval": {"checkpoint", "device", "output_dir", "hydra_overrides"},
@@ -108,6 +109,20 @@ def _validate_device_override(overrides: List[str], section_name: str) -> None:
         )
 
 
+def _validate_checkpoint_override(overrides: List[str]) -> None:
+    conflicts = [
+        override
+        for override in overrides
+        if override.startswith(("checkpoint.save_mode=", "+checkpoint.save_mode="))
+    ]
+    if conflicts:
+        raise ProfileError(
+            "train.hydra_overrides cannot set checkpoint.save_mode when "
+            "train.checkpoint_mode is used: "
+            + ", ".join(conflicts)
+        )
+
+
 def load_profile(profile_path: str) -> Dict[str, Any]:
     profile = _as_repo_path(profile_path, "profile", must_exist=True)
     try:
@@ -150,6 +165,11 @@ def load_profile(profile_path: str) -> Dict[str, Any]:
         _expect_string(evaluation, field)
     _expect_override_list(train, "hydra_overrides")
     _expect_override_list(evaluation, "hydra_overrides")
+    checkpoint_mode = train.get("checkpoint_mode")
+    if checkpoint_mode is not None:
+        if checkpoint_mode not in {"full", "eval_only"}:
+            raise ProfileError("train.checkpoint_mode must be 'full' or 'eval_only'")
+        _validate_checkpoint_override(train["hydra_overrides"])
 
     _as_repo_path(common["dataset_path"], "common.dataset_path")
     _as_repo_path(train["output_dir"], "train.output_dir")
@@ -210,6 +230,8 @@ def hydra_overrides(profile: Dict[str, Any], *, include_eval: bool = False) -> L
         f"logging.project={train['wandb_project']}",
         f"logging.mode={train['wandb_mode']}",
     ]
+    if "checkpoint_mode" in train:
+        overrides.append(f"checkpoint.save_mode={train['checkpoint_mode']}")
     overrides.extend(train["hydra_overrides"])
     if include_eval:
         overrides.extend(profile["eval"]["hydra_overrides"])

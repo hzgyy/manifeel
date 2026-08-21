@@ -310,21 +310,41 @@ class TrainDiffusionUnetImageWorkspace(BaseWorkspace):
         if include_keys is None:
             include_keys = tuple(self.include_keys) + ('_output_dir',)
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            'cfg': self.cfg,
-            'state_dicts': dict(),
-            'pickles': dict()
-        }
-        for key, value in self.__dict__.items():
-            if hasattr(value, 'state_dict') and hasattr(value, 'load_state_dict'):
-                # modules, optimizers and samplers etc
-                if key not in exclude_keys:
-                    if use_thread:
-                        payload['state_dicts'][key] = _copy_to_cpu(value.state_dict())
-                    else:
-                        payload['state_dicts'][key] = value.state_dict()
-            elif key in include_keys:
-                payload['pickles'][key] = dill.dumps(value)
+
+        save_mode = self._checkpoint_save_mode()
+        if save_mode == 'eval_only':
+            policy_key = 'ema_model' if self.cfg.training.use_ema else 'model'
+            policy = getattr(self, policy_key)
+            if policy is None:
+                raise RuntimeError(
+                    f"checkpoint.save_mode=eval_only requires '{policy_key}', but it is unavailable"
+                )
+            policy_state = policy.state_dict()
+            payload = {
+                'cfg': self.cfg,
+                'checkpoint_type': 'manifeel_eval_only_v1',
+                'eval_policy_key': policy_key,
+                'state_dicts': {
+                    policy_key: _copy_to_cpu(policy_state) if use_thread else policy_state,
+                },
+                'pickles': dict(),
+            }
+        else:
+            payload = {
+                'cfg': self.cfg,
+                'state_dicts': dict(),
+                'pickles': dict()
+            }
+            for key, value in self.__dict__.items():
+                if hasattr(value, 'state_dict') and hasattr(value, 'load_state_dict'):
+                    # modules, optimizers and samplers etc
+                    if key not in exclude_keys:
+                        if use_thread:
+                            payload['state_dicts'][key] = _copy_to_cpu(value.state_dict())
+                        else:
+                            payload['state_dicts'][key] = value.state_dict()
+                elif key in include_keys:
+                    payload['pickles'][key] = dill.dumps(value)
         if use_thread:
             self._saving_thread = threading.Thread(
                 target=lambda : torch.save(payload, path.open('wb'), pickle_module=dill))
@@ -334,8 +354,21 @@ class TrainDiffusionUnetImageWorkspace(BaseWorkspace):
         # Retain only the last three epochs
         _prune_checkpoints(path.parent)
         return str(path.absolute())
+
+    def _checkpoint_save_mode(self):
+        save_mode = self.cfg.checkpoint.get('save_mode', 'full')
+        if save_mode not in {'full', 'eval_only'}:
+            raise ValueError(
+                "checkpoint.save_mode must be 'full' or 'eval_only', "
+                f"got {save_mode!r}"
+            )
+        return save_mode
     
     def resume_training(self, cfg):
+        if self._checkpoint_save_mode() == 'eval_only':
+            if cfg.training.resume:
+                print("Skipping resume: checkpoint.save_mode=eval_only checkpoints are evaluation-only.")
+            return
         if cfg.training.resume:
             print("Resuming training...")
             latest_ckpt_path = self.get_latest_checkpoint_path()
@@ -343,7 +376,7 @@ class TrainDiffusionUnetImageWorkspace(BaseWorkspace):
                 print(f"Attempting to resume from checkpoint {latest_ckpt_path}")
                 while latest_ckpt_path:
                     try:
-                        self.load_checkpoint(path=latest_ckpt_path)
+                        self.load_training_checkpoint(path=latest_ckpt_path)
                         print(f"Successfully resumed from checkpoint {latest_ckpt_path}")
                         break
                     except Exception as e:
@@ -353,6 +386,22 @@ class TrainDiffusionUnetImageWorkspace(BaseWorkspace):
                     print("No valid checkpoints found. Starting from scratch.")
             else:
                 print("No checkpoints found. Starting from scratch.")
+
+    def load_training_checkpoint(self, path):
+        """Load a checkpoint only after verifying that it contains resume state."""
+        payload = torch.load(path.open('rb'), pickle_module=dill)
+        state_dicts = payload.get('state_dicts', {})
+        required_keys = {'model', 'optimizer'}
+        if self.cfg.training.use_ema:
+            required_keys.add('ema_model')
+        missing_keys = required_keys - set(state_dicts)
+        if missing_keys:
+            raise ValueError(
+                f"Checkpoint is not resumable; missing state for {', '.join(sorted(missing_keys))}. "
+                "Use checkpoint.save_mode=full or start a new training run."
+            )
+        self.load_payload(payload, exclude_keys=None, include_keys=None)
+        return payload
     
     def get_latest_checkpoint_path(self):
         """Find the latest epoch checkpoint in the checkpoints folder."""

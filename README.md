@@ -99,6 +99,20 @@ by Git. This uses physical GPU ordinals, so do **not** prefix the command with
 `device` block continue to use their `train.device` and `eval.device` values and
 leave the tracked Isaac Gym configuration unchanged.
 
+Checkpoint saving is controlled by `train.checkpoint_mode`. The default `full`
+mode saves the model, EMA model, optimizer, and training state so training can
+resume. For a run that will only be evaluated, set `checkpoint_mode: eval_only`:
+
+```yaml
+train:
+  checkpoint_mode: eval_only
+```
+
+This saves only the policy used by evaluation (`ema_model` when
+`training.use_ema` is true, otherwise `model`) and cannot resume training. It
+substantially reduces checkpoint size while remaining compatible with
+`bash scripts/run.sh eval ...`.
+
 ---
 
 ## 2. Download ManiFeel dataset

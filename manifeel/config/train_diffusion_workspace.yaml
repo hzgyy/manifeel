@@ -133,6 +133,8 @@ logging:
   group: null
 
 checkpoint:
+  # "full" supports resume; "eval_only" saves only the policy used by evaluation.
+  save_mode: full
   topk:
     monitor_key: train_loss
     mode: min

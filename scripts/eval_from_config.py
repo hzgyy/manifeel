@@ -42,6 +42,24 @@ def _prepare_output(output_dir: Path, force: bool) -> None:
     output_dir.mkdir(parents=True, exist_ok=False)
 
 
+def _select_policy_key(payload: dict, cfg: Any) -> str:
+    """Choose the policy saved in a checkpoint and reject configuration mismatches."""
+    if payload.get("checkpoint_type") == "manifeel_eval_only_v1":
+        policy_key = payload.get("eval_policy_key")
+        if policy_key not in {"model", "ema_model"}:
+            raise ProfileError("eval-only checkpoint has an invalid or missing eval_policy_key")
+        expected_key = "ema_model" if cfg.training.use_ema else "model"
+        if policy_key != expected_key:
+            raise ProfileError(
+                "eval-only checkpoint policy does not match training.use_ema in the current profile "
+                f"(checkpoint uses {policy_key}, profile selects {expected_key})"
+            )
+        if policy_key not in payload.get("state_dicts", {}):
+            raise ProfileError(f"eval-only checkpoint is missing state_dicts.{policy_key}")
+        return policy_key
+    return "ema_model" if cfg.training.use_ema else "model"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", required=True, help="YAML path, relative to the repository root")
@@ -55,7 +73,6 @@ def main() -> None:
             raise ProfileError("eval.checkpoint is not set; update the profile with a checkpoint path")
         checkpoint = _as_repo_path(checkpoint_value, "eval.checkpoint", must_exist=True)
         output_dir = _as_repo_path(profile["eval"]["output_dir"], "eval.output_dir")
-        _prepare_output(output_dir, args.force)
     except ProfileError as exc:
         parser.error(str(exc))
 
@@ -67,22 +84,36 @@ def main() -> None:
             config_name=profile["train"]["config_name"],
             overrides=hydra_overrides(profile, include_eval=True),
         )
-    OmegaConf.resolve(cfg)
+        # Keep Hydra initialized while the runner composes its Isaac Gym config.
+        OmegaConf.resolve(cfg)
 
-    payload = torch.load(checkpoint, map_location="cpu", pickle_module=dill)
-    workspace_class = hydra.utils.get_class(cfg._target_)
-    workspace: BaseWorkspace = workspace_class(cfg, output_dir=str(output_dir))
-    workspace.load_payload(payload, exclude_keys=None, include_keys=None)
+        payload = torch.load(checkpoint, map_location="cpu", pickle_module=dill)
+        try:
+            policy_key = _select_policy_key(payload, cfg)
+        except ProfileError as exc:
+            parser.error(str(exc))
+        workspace_class = hydra.utils.get_class(cfg._target_)
+        workspace: BaseWorkspace = workspace_class(cfg, output_dir=str(output_dir))
+        workspace.load_payload(payload, exclude_keys=None, include_keys=None)
 
-    policy = workspace.ema_model if cfg.training.use_ema else workspace.model
-    device = torch.device(profile["eval"]["device"])
-    policy.to(device)
-    policy.eval()
+        policy = getattr(workspace, policy_key, None)
+        if policy is None:
+            parser.error(f"checkpoint selected {policy_key}, but the workspace did not create it")
+        device = torch.device(profile["eval"]["device"])
+        policy.to(device)
+        policy.eval()
 
-    env_runner = hydra.utils.instantiate(cfg.task.env_runner, output_dir=str(output_dir))
-    runner_log = env_runner.run(policy)
-    with (output_dir / "eval_log.json").open("w") as file:
-        json.dump({key: _json_value(value) for key, value in runner_log.items()}, file, indent=2, sort_keys=True)
+        # Do not replace an existing result directory until config and checkpoint validation pass.
+        try:
+            _prepare_output(output_dir, args.force)
+        except ProfileError as exc:
+            parser.error(str(exc))
+
+        env_runner = hydra.utils.instantiate(cfg.task.env_runner, output_dir=str(output_dir))
+        runner_log = env_runner.run(policy)
+        print(f"SR: {runner_log['test/mean_score']}")
+        with (output_dir / "eval_log.json").open("w") as file:
+            json.dump({key: _json_value(value) for key, value in runner_log.items()}, file, indent=2, sort_keys=True)
 
 
 if __name__ == "__main__":
