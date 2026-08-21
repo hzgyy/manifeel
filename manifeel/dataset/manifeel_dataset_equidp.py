@@ -23,7 +23,8 @@ class ManifeelDataset(BaseImageDataset):
             n_obs_steps=2,
             seed=42,
             val_ratio = 0.0,
-            max_train_episodes=None
+            max_train_episodes=None,
+            initial_rgb_frame=False,
             ):
         
         print('Data path:', zarr_path)
@@ -87,6 +88,7 @@ class ManifeelDataset(BaseImageDataset):
         self.pad_before = pad_before
         self.pad_after = pad_after
         self.n_obs_steps = n_obs_steps
+        self.initial_rgb_frame = initial_rgb_frame
 
     def get_validation_dataset(self):
         val_set = copy.copy(self)
@@ -165,8 +167,20 @@ class ManifeelDataset(BaseImageDataset):
         # print(f"[degug2] obs keys: {data['obs'].keys()}") 
         return data
     
+    def _use_episode_initial_front(self, sample, idx: int) -> None:
+        """Replace sampled front frames with the source episode's first RGB frame."""
+        if not self.initial_rgb_frame or 'front' not in sample or 'front' not in self.replay_buffer:
+            return
+
+        sample_start = int(self.sampler.indices[idx, 0])
+        episode_idx = int(np.searchsorted(self.replay_buffer.episode_ends, sample_start, side='right'))
+        episode_start = 0 if episode_idx == 0 else int(self.replay_buffer.episode_ends[episode_idx - 1])
+        first_front = self.replay_buffer['front'][episode_start]
+        sample['front'] = np.broadcast_to(first_front, sample['front'].shape).copy()
+
     def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
         sample = self.sampler.sample_sequence(idx)
+        self._use_episode_initial_front(sample, idx)
 
         data = self._sample_to_data(sample)
         torch_data = dict_apply(data, torch.from_numpy)

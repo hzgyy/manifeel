@@ -51,9 +51,11 @@ class MultipleIsaacEnvWrapper():
 
     metadata = {"render.modes": ["rgb_array"], "video.frames_per_second": 10}
 
-    def __init__(self, cfg, modality_dataset_path=None):
+    def __init__(self, cfg, modality_dataset_path=None, initial_rgb_frame=False):
         self.cfg = cfg
         self.render_cache = []
+        self.initial_rgb_frame = initial_rgb_frame
+        self._initial_front_rgb = None
         self._start_task(self.cfg)
         self.light_factor = self.cfg.light_factor
 
@@ -200,6 +202,10 @@ class MultipleIsaacEnvWrapper():
         obs = self.envs.reset()
         obs = self._transform_obs_data(obs['obs'])
         self.render_cache = obs
+        if self.initial_rgb_frame and 'front' in obs:
+            self._initial_front_rgb = obs['front'].copy()
+        else:
+            self._initial_front_rgb = None
         obs = self._apply_obs_by_keys(obs)
         return obs
     
@@ -299,6 +305,8 @@ class MultipleIsaacEnvWrapper():
 
     def _apply_obs_by_keys(self, obs):
         task_obs = {key: obs[key] for key in self.task_obs_keys if key in obs}
+        if self._initial_front_rgb is not None and 'front' in task_obs:
+            task_obs['front'] = self._initial_front_rgb
         return task_obs
 
     def _update_observation_space(self, observation_space):

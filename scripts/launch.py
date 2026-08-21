@@ -32,6 +32,7 @@ ALLOWED_KEYS = {
         "wandb_project",
         "wandb_mode",
         "checkpoint_mode",
+        "initial_rgb_frame",
         "hydra_overrides",
     },
     "eval": {"checkpoint", "device", "output_dir", "hydra_overrides"},
@@ -74,6 +75,13 @@ def _expect_int(section: Dict[str, Any], field: str) -> int:
     value = section.get(field)
     if isinstance(value, bool) or not isinstance(value, int):
         raise ProfileError(f"{field} must be an integer")
+    return value
+
+
+def _expect_bool(section: Dict[str, Any], field: str) -> bool:
+    value = section.get(field)
+    if not isinstance(value, bool):
+        raise ProfileError(f"{field} must be a boolean")
     return value
 
 
@@ -170,6 +178,8 @@ def load_profile(profile_path: str) -> Dict[str, Any]:
         if checkpoint_mode not in {"full", "eval_only"}:
             raise ProfileError("train.checkpoint_mode must be 'full' or 'eval_only'")
         _validate_checkpoint_override(train["hydra_overrides"])
+    if "initial_rgb_frame" in train:
+        _expect_bool(train, "initial_rgb_frame")
 
     _as_repo_path(common["dataset_path"], "common.dataset_path")
     _as_repo_path(train["output_dir"], "train.output_dir")
@@ -238,6 +248,11 @@ def hydra_overrides(profile: Dict[str, Any], *, include_eval: bool = False) -> L
     ]
     if "checkpoint_mode" in train:
         overrides.append(f"checkpoint.save_mode={train['checkpoint_mode']}")
+    if "initial_rgb_frame" in train:
+        overrides.append(
+            "task.env_runner.initial_rgb_frame="
+            + str(train["initial_rgb_frame"]).lower()
+        )
     overrides.extend(train["hydra_overrides"])
     if include_eval:
         overrides.extend(profile["eval"]["hydra_overrides"])

@@ -38,6 +38,7 @@ class ManifeelRunner(BaseImageRunner):
             tqdm_interval_sec=5.0,
             tactile_size=[256,256],
             isaacgym_overrides=None,
+            initial_rgb_frame=False,
         ):
         super().__init__(output_dir)
 
@@ -55,7 +56,11 @@ class ManifeelRunner(BaseImageRunner):
         
         steps_per_render = max(10 // fps, 1)
         video_wrapper = VideoRecordingWrapper(
-                MultipleIsaacEnvWrapper(isaacgym_cfg, modality_dataset_path=dataset_path),
+                MultipleIsaacEnvWrapper(
+                    isaacgym_cfg,
+                    modality_dataset_path=dataset_path,
+                    initial_rgb_frame=initial_rgb_frame,
+                ),
                 output_dir=output_dir,
                 n_records=n_test_vis,
                 fps=fps,

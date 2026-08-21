@@ -18,6 +18,8 @@ train:
   wandb_project: manifeel
   wandb_mode: disabled
   checkpoint_mode: eval_only
+  # Keep front RGB fixed at each episode's reset frame; depth, saliency, and state stay live.
+  initial_rgb_frame: false
   hydra_overrides:
     # Ordered extra channels after front RGB. Choose any subset/order of the
     # visual keys declared by rgb_s_front.yaml.
