@@ -18,12 +18,14 @@ import numpy as np
 import torch
 import collections
 import tqdm
+from typing import Optional
 
 class ManifeelRunner(BaseImageRunner):
     def __init__(self,
             output_dir: str,
             shape_meta: dict,
             isaacgym_cfg_name: str,
+            dataset_path: Optional[str] = None,
             n_test=22,
             n_test_vis=6,
             test_start_seed=10000,
@@ -53,7 +55,7 @@ class ManifeelRunner(BaseImageRunner):
         
         steps_per_render = max(10 // fps, 1)
         video_wrapper = VideoRecordingWrapper(
-                MultipleIsaacEnvWrapper(isaacgym_cfg),
+                MultipleIsaacEnvWrapper(isaacgym_cfg, modality_dataset_path=dataset_path),
                 output_dir=output_dir,
                 n_records=n_test_vis,
                 fps=fps,

@@ -142,6 +142,9 @@ class ManifeelDataset(BaseImageDataset):
                     cv2.resize(image, (target_w, target_h))
                     for image in image_seq
                 ], dtype=np.float32)
+                # OpenCV drops a trailing singleton channel for (H,W,1) depth maps.
+                if resized_image_seq.ndim == 3:
+                    resized_image_seq = resized_image_seq[..., None]
                 
                 obs_dict[key] = np.moveaxis(resized_image_seq[T_slice], -1, 1) # image data [0, 1], (horizon, 3, 256, 256)
                 

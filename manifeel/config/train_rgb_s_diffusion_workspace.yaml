@@ -1,0 +1,14 @@
+defaults:
+  - train_diffusion_workspace
+  - _self_
+
+policy:
+  obs_encoder:
+    _target_: manifeel.model.rgb_s_early_fusion_encoder.RGBSEarlyFusionObsEncoder
+    shape_meta: ${shape_meta}
+    front_key: front
+    fusion_keys: []
+    resnet_name: resnet18
+    weights: IMAGENET1K_V1
+    use_group_norm: true
+    imagenet_norm: true

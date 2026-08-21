@@ -16,12 +16,21 @@ from isaacgymenvs.tasks.tacsl.tacsl_task_ball_sorting import TacSLTaskBallSortin
 from isaacgymenvs.utils.reformat import omegaconf_to_dict
 
 from manifeel.utils.shear_tactile_viz_utils import visualize_tactile_shear_image, visualize_penetration_depth
+from manifeel.utils.usb_front_modalities import (
+    DEFAULT_TASK_CONFIG,
+    DEFAULT_URDF,
+    USBFrontModalityRenderer,
+    USBModalityError,
+)
 
 import torch
 import numpy as np
 import cv2
 import random
 import os
+import json
+import zarr
+from pathlib import Path
 import hydra
 from omegaconf import DictConfig, OmegaConf
 
@@ -42,7 +51,7 @@ class MultipleIsaacEnvWrapper():
 
     metadata = {"render.modes": ["rgb_array"], "video.frames_per_second": 10}
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, modality_dataset_path=None):
         self.cfg = cfg
         self.render_cache = []
         self._start_task(self.cfg)
@@ -77,6 +86,41 @@ class MultipleIsaacEnvWrapper():
         # this case handles tactile-only setting
         if not self.vision_obs_keys:
             self.vision_obs_keys = ['front', 'side']
+        self.usb_front_renderer = self._create_usb_front_renderer(modality_dataset_path)
+
+    def _create_usb_front_renderer(self, dataset_path):
+        requested = {"front_fingertip_depth", "front_tactile_saliency"} & set(self.task_obs_keys)
+        if not requested:
+            return None
+        if not dataset_path:
+            raise ValueError("RGB-S runtime modalities require env_runner.dataset_path")
+        root = zarr.open(str(dataset_path), mode='r')
+        metadata_raw = root.attrs.get("front_visual_modalities")
+        if metadata_raw is None:
+            raise ValueError("dataset lacks front_visual_modalities metadata; run augment_usb_front_modalities.py first")
+        metadata = json.loads(metadata_raw)
+        limits = metadata["force_limits"]
+        task_config = metadata.get("task_config")
+        urdf = metadata.get("urdf")
+        try:
+            return USBFrontModalityRenderer(
+                task_config=task_config if task_config and Path(task_config).is_file() else DEFAULT_TASK_CONFIG,
+                urdf=urdf if urdf and Path(urdf).is_file() else DEFAULT_URDF,
+                force_limits_value=(limits["normal"], limits["shear_x"], limits["shear_y"]),
+                gripper_width=metadata["gripper_width"],
+                rows=metadata["taxel_grid"][0],
+                cols=metadata["taxel_grid"][1],
+                near=metadata["depth_near"],
+                far=metadata["depth_far"],
+                fingertip_sigma=metadata["fingertip_sigma"],
+                sigma_min=metadata["sigma_min"],
+                sigma_max=metadata["sigma_max"],
+                normal_gamma=metadata["normal_gamma"],
+                shear_gamma=metadata["shear_gamma"],
+                contact_threshold=metadata["contact_threshold"],
+            )
+        except (KeyError, USBModalityError) as error:
+            raise ValueError(f"invalid front_visual_modalities metadata: {error}") from error
 
     @property
     def observation_space(self):
@@ -234,6 +278,22 @@ class MultipleIsaacEnvWrapper():
         ee_quat = tf_obs['ee_quat']
         state = np.concatenate([ee_pos, ee_quat], axis=1)  # Shape: [2, 6]
         tf_obs['state'] = state
+        if self.usb_front_renderer is not None:
+            include_depth = 'front_fingertip_depth' in self.task_obs_keys
+            include_saliency = 'front_tactile_saliency' in self.task_obs_keys
+            force_fields = None
+            if include_saliency:
+                if 'tactile_force_field_right' not in tf_obs:
+                    raise RuntimeError('RGB-S saliency requires tactile_force_field_right from Isaac Gym')
+                force_fields = np.moveaxis(tf_obs['tactile_force_field_right'], 1, -1)
+            rendered = self.usb_front_renderer.render_batch(
+                state,
+                force_fields=force_fields,
+                include_depth=include_depth,
+                include_saliency=include_saliency,
+            )
+            for key, value in rendered.items():
+                tf_obs[key] = np.moveaxis(value, -1, 1)
 
         return tf_obs
 
