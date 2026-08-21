@@ -246,8 +246,9 @@ class MultipleIsaacEnvWrapper():
                 imgs = np.stack(resized_imgs, axis=0)
                 img_list.append(imgs)
             else:
+                imgs = self._visualize_observation_for_render(obs_view, imgs)
                 imgs = np.moveaxis(imgs, 1, -1)      # (num_envs, H, W, 3)
-                imgs = (imgs * 255).astype(np.uint8)
+                imgs = (np.clip(imgs, 0, 1) * 255).astype(np.uint8)
 
                 # For tactile camera views, if target_shape is defined, resize each image in the batch
                 if obs_view in ['left_tactile_camera_taxim', 'right_tactile_camera_taxim'] and target_shape is not None:
@@ -261,6 +262,22 @@ class MultipleIsaacEnvWrapper():
                 img_list.append(imgs)
 
         return np.concatenate(img_list, axis=2)
+
+    @staticmethod
+    def _visualize_observation_for_render(key, images):
+        """Convert model-only image observations to displayable RGB tensors."""
+        if key == 'front_tactile_saliency':
+            normal = np.clip(images[:, 0], 0, 1)
+            shear_x = np.clip(images[:, 1], -1, 1)
+            shear_y = np.clip(images[:, 2], -1, 1)
+            return np.stack([
+                np.maximum(np.maximum(shear_x, 0), np.maximum(shear_y, 0)),
+                np.maximum(normal, np.abs(shear_y)),
+                np.maximum(np.maximum(-shear_x, 0), np.maximum(-shear_y, 0)),
+            ], axis=1)
+        if images.shape[1] == 1:
+            return np.repeat(np.clip(images, 0, 1), 3, axis=1)
+        return images
 
 
     def _transform_obs_data(self, obs):
