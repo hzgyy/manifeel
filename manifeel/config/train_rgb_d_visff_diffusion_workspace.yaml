@@ -1,0 +1,17 @@
+defaults:
+  - train_diffusion_workspace
+  - _self_
+
+policy:
+  obs_encoder:
+    _target_: manifeel.model.rgb_d_visff_obs_encoder.RGBDVisFFObsEncoder
+    shape_meta: ${shape_meta}
+    front_key: front
+    fusion_keys: [front_fingertip_depth]
+    tactile_key: tactile_force_field_right
+    resnet_name: resnet18
+    weights: IMAGENET1K_V1
+    tactile_weights: null
+    use_group_norm: true
+    imagenet_norm: true
+    tactile_imagenet_norm: true
