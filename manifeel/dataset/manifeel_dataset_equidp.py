@@ -25,6 +25,7 @@ class ManifeelDataset(BaseImageDataset):
             val_ratio = 0.0,
             max_train_episodes=None,
             initial_rgb_frame=False,
+            auxiliary_rgb_reconstruction=None,
             ):
         
         print('Data path:', zarr_path)
@@ -54,8 +55,26 @@ class ManifeelDataset(BaseImageDataset):
                 key_first_k[key] = n_obs_steps
 
         #TODO: Remove "_img" suffix from the camera view in upcoming demo data
+        auxiliary_config = dict(auxiliary_rgb_reconstruction or {})
+        self.auxiliary_rgb_reconstruction = bool(auxiliary_config.get('enabled', False))
+        self.auxiliary_rgb_target_key = 'front'
+        self.auxiliary_fingertip_depth_key = 'front_fingertip_depth'
+
         data_keys = rgb_keys + lowdim_keys
+        if self.auxiliary_rgb_reconstruction:
+            missing_observations = [
+                key for key in (self.auxiliary_rgb_target_key, self.auxiliary_fingertip_depth_key)
+                if key not in self._zarr_data_keys(zarr_path)
+            ]
+            if missing_observations:
+                raise ValueError(
+                    'auxiliary RGB reconstruction requires dataset data/'
+                    + ', data/'.join(missing_observations)
+                    + '. Generate front_fingertip_depth with scripts/augment_usb_front_modalities.py.'
+                )
+            data_keys.extend((self.auxiliary_rgb_target_key, self.auxiliary_fingertip_depth_key))
         data_keys.append('action')
+        data_keys = list(dict.fromkeys(data_keys))
         
         print("data_keys", data_keys)
     
@@ -90,6 +109,11 @@ class ManifeelDataset(BaseImageDataset):
         self.n_obs_steps = n_obs_steps
         self.initial_rgb_frame = initial_rgb_frame
 
+    @staticmethod
+    def _zarr_data_keys(zarr_path):
+        import zarr
+        return set(zarr.open(zarr_path, mode='r')['data'].keys())
+
     def get_validation_dataset(self):
         val_set = copy.copy(self)
         val_set.sampler = SequenceSampler(
@@ -121,6 +145,18 @@ class ManifeelDataset(BaseImageDataset):
     def __len__(self) -> int:
         return len(self.sampler)
 
+    @staticmethod
+    def _resize_image_sequence(image_seq, target_shape):
+        target_h, target_w = target_shape[1], target_shape[2]
+        resized = np.array([
+            cv2.resize(image, (target_w, target_h))
+            for image in image_seq
+        ], dtype=np.float32)
+        # OpenCV drops a trailing singleton channel for (H,W,1) depth maps.
+        if resized.ndim == 3:
+            resized = resized[..., None]
+        return np.moveaxis(resized, -1, 1)
+
     def _sample_to_data(self, sample):     
         # print(f"🚀 Inside _sample_to_data()")
         # print(f"✅ sample keys: {sample.keys()}")
@@ -137,18 +173,8 @@ class ManifeelDataset(BaseImageDataset):
            
                 image_seq = sample[key] # horizon, H, W, C, np.float32 [0, 1]
                 
-                # resize the img to target shape in shape_meta
                 target_shape = self.shape_meta['obs'][key]['shape']
-                target_h, target_w = target_shape[1], target_shape[2]
-                resized_image_seq = np.array([
-                    cv2.resize(image, (target_w, target_h))
-                    for image in image_seq
-                ], dtype=np.float32)
-                # OpenCV drops a trailing singleton channel for (H,W,1) depth maps.
-                if resized_image_seq.ndim == 3:
-                    resized_image_seq = resized_image_seq[..., None]
-                
-                obs_dict[key] = np.moveaxis(resized_image_seq[T_slice], -1, 1) # image data [0, 1], (horizon, 3, 256, 256)
+                obs_dict[key] = self._resize_image_sequence(image_seq, target_shape)[T_slice]
                 
                 # delete to save RAM
                 del sample[key]
@@ -180,9 +206,25 @@ class ManifeelDataset(BaseImageDataset):
 
     def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
         sample = self.sampler.sample_sequence(idx)
+        auxiliary = None
+        if self.auxiliary_rgb_reconstruction:
+            # Preserve the actual current RGB before initial_rgb_frame may replace policy input.
+            auxiliary = {
+                'front_rgb_target': sample[self.auxiliary_rgb_target_key].copy(),
+                'front_fingertip_depth': sample[self.auxiliary_fingertip_depth_key].copy(),
+            }
         self._use_episode_initial_front(sample, idx)
 
         data = self._sample_to_data(sample)
+        if auxiliary is not None:
+            front_shape = self.shape_meta['obs'].get('front', {}).get('shape')
+            if front_shape is None:
+                raise ValueError('auxiliary RGB reconstruction requires a front observation in shape_meta')
+            T_slice = slice(self.n_obs_steps)
+            data['aux'] = {
+                'front_rgb_target': self._resize_image_sequence(auxiliary['front_rgb_target'], front_shape)[T_slice],
+                'front_fingertip_depth': self._resize_image_sequence(auxiliary['front_fingertip_depth'], front_shape)[T_slice],
+            }
         torch_data = dict_apply(data, torch.from_numpy)
 
         # print(f"🔍 obs_dict keys before return: {torch_data['obs'].keys()}")

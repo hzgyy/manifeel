@@ -127,6 +127,27 @@ This saves only the policy used by evaluation (`ema_model` when
 substantially reduces checkpoint size while remaining compatible with
 `bash scripts/run.sh eval ...`.
 
+For USB datasets augmented with `front_fingertip_depth`, an optional RGB
+reconstruction auxiliary task can supervise every observation-condition
+feature. It reconstructs a `128x128` current front RGB target and applies
+extra loss weight around both projected fingertips; it does not change eval
+inference. Add this to a local profile:
+
+```yaml
+train:
+  auxiliary_rgb_reconstruction:
+    enabled: true
+    loss_weight: 0.1
+    output_size: 128
+    contact_weight: 4.0
+    roi_dilation_radius: 32
+```
+
+The bilateral weighting mask is geometric rather than a two-sided tactile
+contact label: current datasets only store the right tactile force field.
+This option requires `data/front_fingertip_depth`; leave it disabled for
+unaugmented datasets. Do not use it with `training.freeze_encoder=true`.
+
 Simulation eval uses `task.env_runner.test_start_seed` to seed its randomized
 initial-state batch. Add it to `eval.hydra_overrides` to reproduce a batch or
 compare a checkpoint on a different one:

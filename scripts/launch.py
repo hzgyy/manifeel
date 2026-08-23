@@ -33,6 +33,7 @@ ALLOWED_KEYS = {
         "wandb_mode",
         "checkpoint_mode",
         "initial_rgb_frame",
+        "auxiliary_rgb_reconstruction",
         "hydra_overrides",
     },
     "eval": {"checkpoint", "device", "output_dir", "hydra_overrides"},
@@ -92,6 +93,35 @@ def _expect_override_list(section: Dict[str, Any], field: str) -> List[str]:
     return value
 
 
+def _validate_auxiliary_rgb_reconstruction(value: Any) -> Dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ProfileError("train.auxiliary_rgb_reconstruction must be a mapping")
+    allowed = {
+        "enabled", "loss_weight", "output_size", "contact_weight",
+        "fingertip_depth_threshold", "roi_dilation_radius",
+    }
+    unexpected = set(value) - allowed
+    if unexpected:
+        raise ProfileError(
+            "unknown field(s) in train.auxiliary_rgb_reconstruction: "
+            + ", ".join(sorted(unexpected))
+        )
+    if "enabled" in value:
+        _expect_bool(value, "enabled")
+    for field in ("loss_weight", "contact_weight", "fingertip_depth_threshold"):
+        if field in value:
+            item = value[field]
+            if isinstance(item, bool) or not isinstance(item, (int, float)) or item < 0:
+                raise ProfileError(f"train.auxiliary_rgb_reconstruction.{field} must be non-negative")
+    if "output_size" in value:
+        output_size = _expect_int(value, "output_size")
+        if output_size < 8 or output_size & (output_size - 1):
+            raise ProfileError("train.auxiliary_rgb_reconstruction.output_size must be a power of two >= 8")
+    if "roi_dilation_radius" in value and _expect_int(value, "roi_dilation_radius") < 0:
+        raise ProfileError("train.auxiliary_rgb_reconstruction.roi_dilation_radius must be non-negative")
+    return value
+
+
 def _uses_isaacgym_runner(task_name: str) -> bool:
     """Return whether the selected task instantiates one of our simulation runners."""
     task_config = REPO_ROOT / "manifeel" / "config" / "task" / f"{task_name}.yaml"
@@ -128,6 +158,19 @@ def _validate_checkpoint_override(overrides: List[str]) -> None:
             "train.hydra_overrides cannot set checkpoint.save_mode when "
             "train.checkpoint_mode is used: "
             + ", ".join(conflicts)
+        )
+
+
+def _validate_auxiliary_reconstruction_override(overrides: List[str]) -> None:
+    conflicts = [
+        override
+        for override in overrides
+        if override.startswith(("auxiliary_rgb_reconstruction.", "+auxiliary_rgb_reconstruction."))
+    ]
+    if conflicts:
+        raise ProfileError(
+            "train.hydra_overrides cannot set auxiliary_rgb_reconstruction when "
+            "train.auxiliary_rgb_reconstruction is used: " + ", ".join(conflicts)
         )
 
 
@@ -180,6 +223,11 @@ def load_profile(profile_path: str) -> Dict[str, Any]:
         _validate_checkpoint_override(train["hydra_overrides"])
     if "initial_rgb_frame" in train:
         _expect_bool(train, "initial_rgb_frame")
+    if "auxiliary_rgb_reconstruction" in train:
+        train["auxiliary_rgb_reconstruction"] = _validate_auxiliary_rgb_reconstruction(
+            train["auxiliary_rgb_reconstruction"]
+        )
+        _validate_auxiliary_reconstruction_override(train["hydra_overrides"])
 
     _as_repo_path(common["dataset_path"], "common.dataset_path")
     _as_repo_path(train["output_dir"], "train.output_dir")
@@ -253,6 +301,8 @@ def hydra_overrides(profile: Dict[str, Any], *, include_eval: bool = False) -> L
             "task.env_runner.initial_rgb_frame="
             + str(train["initial_rgb_frame"]).lower()
         )
+    for key, value in train.get("auxiliary_rgb_reconstruction", {}).items():
+        overrides.append(f"auxiliary_rgb_reconstruction.{key}={json.dumps(value)}")
     overrides.extend(train["hydra_overrides"])
     if include_eval:
         overrides.extend(profile["eval"]["hydra_overrides"])

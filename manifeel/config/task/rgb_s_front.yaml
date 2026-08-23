@@ -45,3 +45,4 @@ dataset:
   val_ratio: 0.02
   max_train_episodes: 30
   initial_rgb_frame: ${task.env_runner.initial_rgb_frame}
+  auxiliary_rgb_reconstruction: ${auxiliary_rgb_reconstruction}

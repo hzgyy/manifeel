@@ -22,6 +22,14 @@ train:
   checkpoint_mode: eval_only
   # Freeze only front RGB at reset. Fingertip depth, TacFF, and state stay live.
   initial_rgb_frame: true
+  # The target remains each real current RGB frame even when initial_rgb_frame is true.
+  auxiliary_rgb_reconstruction:
+    enabled: false
+    loss_weight: 0.1
+    output_size: 128
+    contact_weight: 4.0
+    fingertip_depth_threshold: 0.01
+    roi_dilation_radius: 32
   hydra_overrides:
     - policy.down_dims=[256,512,1024]
 

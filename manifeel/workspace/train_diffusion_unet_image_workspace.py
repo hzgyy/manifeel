@@ -63,6 +63,11 @@ class TrainDiffusionUnetImageWorkspace(BaseWorkspace):
 
     def run(self):
         cfg = copy.deepcopy(self.cfg)
+        if cfg.auxiliary_rgb_reconstruction.enabled and cfg.training.freeze_encoder:
+            raise ValueError(
+                'auxiliary_rgb_reconstruction requires training the observation encoder; '
+                'set training.freeze_encoder=false.'
+            )
 
         # resume training
         self.resume_training(cfg)
@@ -164,6 +169,7 @@ class TrainDiffusionUnetImageWorkspace(BaseWorkspace):
                     self.model.obs_encoder.requires_grad_(False)
 
                 train_losses = list()
+                train_component_losses = dict()
                 with tqdm.tqdm(train_dataloader, desc=f"Training epoch {self.epoch}", 
                         leave=False, mininterval=cfg.training.tqdm_interval_sec) as tepoch:
                     for batch_idx, batch in enumerate(tepoch):
@@ -197,6 +203,10 @@ class TrainDiffusionUnetImageWorkspace(BaseWorkspace):
                             'epoch': self.epoch,
                             'lr': lr_scheduler.get_last_lr()[0]
                         }
+                        if self.model.image_reconstruction_decoder is not None:
+                            for name, value in self.model.get_last_loss_components().items():
+                                train_component_losses.setdefault(name, []).append(value.item())
+                                step_log[f'train_{name}'] = value.item()
 
                         is_last_batch = (batch_idx == (len(train_dataloader)-1))
                         if not is_last_batch:
@@ -213,6 +223,8 @@ class TrainDiffusionUnetImageWorkspace(BaseWorkspace):
                 # replace train_loss with epoch average
                 train_loss = np.mean(train_losses)
                 step_log['train_loss'] = train_loss
+                for name, values in train_component_losses.items():
+                    step_log[f'train_{name}'] = np.mean(values)
 
                 # ========= eval for this epoch ==========
                 policy = self.model
@@ -233,12 +245,16 @@ class TrainDiffusionUnetImageWorkspace(BaseWorkspace):
                 if (self.epoch % cfg.training.val_every) == 0:
                     with torch.no_grad():
                         val_losses = list()
+                        val_component_losses = dict()
                         with tqdm.tqdm(val_dataloader, desc=f"Validation epoch {self.epoch}", 
                                 leave=False, mininterval=cfg.training.tqdm_interval_sec) as tepoch:
                             for batch_idx, batch in enumerate(tepoch):
                                 batch = dict_apply(batch, lambda x: x.to(device, non_blocking=True))
                                 loss = self.model.compute_loss(batch)
                                 val_losses.append(loss)
+                                if self.model.image_reconstruction_decoder is not None:
+                                    for name, value in self.model.get_last_loss_components().items():
+                                        val_component_losses.setdefault(name, []).append(value.item())
                                 if (cfg.training.max_val_steps is not None) \
                                     and batch_idx >= (cfg.training.max_val_steps-1):
                                     break
@@ -246,6 +262,8 @@ class TrainDiffusionUnetImageWorkspace(BaseWorkspace):
                             val_loss = torch.mean(torch.tensor(val_losses)).item()
                             # log epoch average validation loss
                             step_log['val_loss'] = val_loss
+                            for name, values in val_component_losses.items():
+                                step_log[f'val_{name}'] = np.mean(values)
 
                 # run diffusion sampling on a training batch
                 if (self.epoch % cfg.training.sample_every) == 0:

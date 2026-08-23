@@ -40,3 +40,4 @@ dataset:
   seed: 42
   val_ratio: 0.02
   max_train_episodes: 30
+  auxiliary_rgb_reconstruction: ${auxiliary_rgb_reconstruction}
