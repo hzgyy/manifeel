@@ -10,6 +10,7 @@ import torchvision
 
 from diffusion_policy.common.pytorch_util import replace_submodules
 from diffusion_policy.model.common.module_attr_mixin import ModuleAttrMixin
+from manifeel.model.front_spatial_encoder import FrontSpatialResNet18
 
 
 class RGBSEarlyFusionObsEncoder(ModuleAttrMixin):
@@ -24,6 +25,7 @@ class RGBSEarlyFusionObsEncoder(ModuleAttrMixin):
         weights: str | None = "IMAGENET1K_V1",
         use_group_norm: bool = True,
         imagenet_norm: bool = True,
+        front_spatial: bool = False,
         **_legacy_encoder_options,
     ):
         super().__init__()
@@ -50,37 +52,47 @@ class RGBSEarlyFusionObsEncoder(ModuleAttrMixin):
         )
         self.key_shape_map = {key: tuple(value["shape"]) for key, value in obs_meta.items()}
 
-        factory = getattr(torchvision.models, resnet_name)
-        backbone = factory(weights=weights)
-        old_conv = backbone.conv1
-        expanded_conv = nn.Conv2d(
-            3 + self.fusion_channels,
-            old_conv.out_channels,
-            kernel_size=old_conv.kernel_size,
-            stride=old_conv.stride,
-            padding=old_conv.padding,
-            dilation=old_conv.dilation,
-            groups=old_conv.groups,
-            bias=old_conv.bias is not None,
-            padding_mode=old_conv.padding_mode,
-        )
-        with torch.no_grad():
-            expanded_conv.weight.zero_()
-            expanded_conv.weight[:, :3].copy_(old_conv.weight)
-            if old_conv.bias is not None:
-                expanded_conv.bias.copy_(old_conv.bias)
-        backbone.conv1 = expanded_conv
-        backbone.fc = nn.Identity()
-        if use_group_norm:
-            backbone = replace_submodules(
-                root_module=backbone,
-                predicate=lambda module: isinstance(module, nn.BatchNorm2d),
-                func=lambda module: nn.GroupNorm(
-                    num_groups=module.num_features // 16,
-                    num_channels=module.num_features,
-                ),
+        self.front_spatial = front_spatial
+        if front_spatial:
+            if resnet_name != "resnet18":
+                raise ValueError("front_spatial currently supports resnet18 only")
+            self.backbone = FrontSpatialResNet18(
+                in_channels=3 + self.fusion_channels,
+                weights=weights,
+                use_group_norm=use_group_norm,
             )
-        self.backbone = backbone
+        else:
+            factory = getattr(torchvision.models, resnet_name)
+            backbone = factory(weights=weights)
+            old_conv = backbone.conv1
+            expanded_conv = nn.Conv2d(
+                3 + self.fusion_channels,
+                old_conv.out_channels,
+                kernel_size=old_conv.kernel_size,
+                stride=old_conv.stride,
+                padding=old_conv.padding,
+                dilation=old_conv.dilation,
+                groups=old_conv.groups,
+                bias=old_conv.bias is not None,
+                padding_mode=old_conv.padding_mode,
+            )
+            with torch.no_grad():
+                expanded_conv.weight.zero_()
+                expanded_conv.weight[:, :3].copy_(old_conv.weight)
+                if old_conv.bias is not None:
+                    expanded_conv.bias.copy_(old_conv.bias)
+            backbone.conv1 = expanded_conv
+            backbone.fc = nn.Identity()
+            if use_group_norm:
+                backbone = replace_submodules(
+                    root_module=backbone,
+                    predicate=lambda module: isinstance(module, nn.BatchNorm2d),
+                    func=lambda module: nn.GroupNorm(
+                        num_groups=module.num_features // 16,
+                        num_channels=module.num_features,
+                    ),
+                )
+            self.backbone = backbone
         self.imagenet_norm = imagenet_norm
         self.register_buffer("imagenet_mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
         self.register_buffer("imagenet_std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))

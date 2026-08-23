@@ -10,6 +10,7 @@ import torchvision
 
 from diffusion_policy.common.pytorch_util import replace_submodules
 from diffusion_policy.model.common.module_attr_mixin import ModuleAttrMixin
+from manifeel.model.front_spatial_encoder import FrontSpatialResNet18
 
 
 class RGBDVisFFObsEncoder(ModuleAttrMixin):
@@ -27,6 +28,7 @@ class RGBDVisFFObsEncoder(ModuleAttrMixin):
         use_group_norm: bool = True,
         imagenet_norm: bool = True,
         tactile_imagenet_norm: bool = True,
+        front_spatial: bool = False,
         **_legacy_encoder_options,
     ):
         super().__init__()
@@ -65,6 +67,7 @@ class RGBDVisFFObsEncoder(ModuleAttrMixin):
             weights=weights,
             fusion_channels=fusion_channels,
             use_group_norm=use_group_norm,
+            front_spatial=front_spatial,
         )
         self.tactile_backbone = self._make_backbone(
             resnet_name=resnet_name,
@@ -98,7 +101,16 @@ class RGBDVisFFObsEncoder(ModuleAttrMixin):
         weights: str | None,
         fusion_channels: int,
         use_group_norm: bool,
+        front_spatial: bool,
     ) -> nn.Module:
+        if front_spatial:
+            if resnet_name != "resnet18":
+                raise ValueError("front_spatial currently supports resnet18 only")
+            return FrontSpatialResNet18(
+                in_channels=3 + fusion_channels,
+                weights=weights,
+                use_group_norm=use_group_norm,
+            )
         backbone = getattr(torchvision.models, resnet_name)(weights=weights)
         old_conv = backbone.conv1
         expanded_conv = nn.Conv2d(

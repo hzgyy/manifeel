@@ -10,6 +10,8 @@ device:
   graphics_device_id: 0
 
 train:
+  # Use train_rgb_s_front_spatial_diffusion_workspace.yaml to enable the
+  # spatially-aware front ResNet while keeping this task's early fusion.
   config_name: train_rgb_s_diffusion_workspace.yaml
   seed: 42
   num_epochs: 200

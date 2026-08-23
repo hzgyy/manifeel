@@ -17,6 +17,8 @@ device:
   graphics_device_id: 0
 
 train:
+  # For a standard task with a front [3,256,256] key, use
+  # train_front_spatial_diffusion_workspace.yaml to enable the spatial front encoder.
   config_name: train_diffusion_workspace.yaml
   seed: 42
   num_epochs: 1000

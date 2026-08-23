@@ -10,6 +10,8 @@ device:
   graphics_device_id: 0
 
 train:
+  # Use train_rgb_d_visff_front_spatial_diffusion_workspace.yaml to enable
+  # the spatially-aware RGB-depth front branch; TacFF remains unchanged.
   config_name: train_rgb_d_visff_diffusion_workspace.yaml
   seed: 42
   num_epochs: 200
