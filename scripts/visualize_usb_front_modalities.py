@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Play front RGB, fingertip depth, and tactile saliency stored in a Zarr dataset.
+"""Play front RGB, fingertip depth, tactile saliency, and TacFF stored in a Zarr dataset.
 
 Examples:
     python scripts/visualize_usb_front_modalities.py
-    python scripts/visualize_usb_front_modalities.py --modalities depth saliency --episodes 0
+    python scripts/visualize_usb_front_modalities.py --modalities depth saliency tacff --episodes 0
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ from typing import Iterable, Sequence
 import cv2
 import numpy as np
 import zarr
+
+from manifeel.utils.shear_tactile_viz_utils import visualize_tactile_shear_image
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -38,7 +40,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--modalities",
         nargs="+",
-        choices=("rgb", "depth", "saliency"),
+        choices=("rgb", "depth", "saliency", "tacff"),
         default=["rgb"],
         help="Panels to display. Default: rgb.",
     )
@@ -70,6 +72,8 @@ def _validate_dataset(dataset_path: Path, modalities: Sequence[str]):
         required.append("front_fingertip_depth")
     if "saliency" in modalities:
         required.append("front_tactile_saliency")
+    if "tacff" in modalities:
+        required.append("tactile_force_field_right")
     missing = [key for key in required if key not in data]
     if missing:
         raise VisualizationError(f"missing required data array(s): {', '.join(missing)}")
@@ -81,6 +85,7 @@ def _validate_dataset(dataset_path: Path, modalities: Sequence[str]):
     expected = {
         "front_fingertip_depth": (frame_count, height, width, 1),
         "front_tactile_saliency": (frame_count, height, width, 3),
+        "tactile_force_field_right": (frame_count, 10, 14, 3),
     }
     for key in required[1:]:
         if tuple(data[key].shape) != expected[key]:
@@ -164,8 +169,19 @@ def _saliency_panels(saliency: np.ndarray, front_bgr: np.ndarray) -> list[tuple[
     ]
 
 
+def _tacff_panel(force_field: np.ndarray, height: int, width: int) -> np.ndarray:
+    """Match the TacFF orientation and arrow visualization used by eval videos."""
+    force = np.asarray(force_field, dtype=np.float32)
+    image = visualize_tactile_shear_image(force[..., 0], force[..., 1:])
+    image = (np.clip(image, 0.0, 1.0) * 255.0).astype(np.uint8)
+    image = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
+    image = cv2.flip(image, 1)
+    return cv2.resize(image, (width, height), interpolation=cv2.INTER_NEAREST)
+
+
 def _compose_frame(data, frame_index: int, modalities: Sequence[str]) -> np.ndarray:
     front_bgr = _to_bgr(data["front"][frame_index])
+    height, width = front_bgr.shape[:2]
     panels: list[tuple[str, np.ndarray]] = []
     if "rgb" in modalities:
         panels.append(("front RGB", front_bgr))
@@ -173,10 +189,11 @@ def _compose_frame(data, frame_index: int, modalities: Sequence[str]) -> np.ndar
         panels.extend(_depth_panels(data["front_fingertip_depth"][frame_index], front_bgr))
     if "saliency" in modalities:
         panels.extend(_saliency_panels(data["front_tactile_saliency"][frame_index], front_bgr))
+    if "tacff" in modalities:
+        panels.append(("right TacFF", _tacff_panel(data["tactile_force_field_right"][frame_index], height, width)))
     if not panels:
         raise VisualizationError("at least one modality is required")
 
-    height, width = front_bgr.shape[:2]
     columns = 1 if len(panels) == 1 else min(3, len(panels))
     rows = (len(panels) + columns - 1) // columns
     canvas = np.zeros((rows * height, columns * width, 3), dtype=np.uint8)
