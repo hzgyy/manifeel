@@ -70,8 +70,10 @@ class FrontSpatialResNet18(nn.Module):
 
         coord = torch.linspace(-1.0, 1.0, steps=16)
         y_grid, x_grid = torch.meshgrid(coord, coord, indexing="ij")
-        self.register_buffer("spatial_x_grid", x_grid.view(1, 1, 16, 16))
-        self.register_buffer("spatial_y_grid", y_grid.view(1, 1, 16, 16))
+        # meshgrid can return expanded views with overlapping storage.  Buffers
+        # must own contiguous storage so load_state_dict can copy into them.
+        self.register_buffer("spatial_x_grid", x_grid.contiguous().view(1, 1, 16, 16))
+        self.register_buffer("spatial_y_grid", y_grid.contiguous().view(1, 1, 16, 16))
 
         if use_group_norm:
             replace_submodules(
