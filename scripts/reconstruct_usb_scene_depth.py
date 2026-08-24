@@ -37,8 +37,6 @@ DEPTH_KEY = "front_scene_depth_reconstructed"
 VALID_KEY = "front_scene_depth_reconstructed_valid"
 INITIAL_DEPTH_KEY = "front_scene_depth_initial_reconstructed"
 INITIAL_VALID_KEY = "front_scene_depth_initial_reconstructed_valid"
-FAST_PITCH_DEGREES = (-5.0, 0.0, 5.0)
-FAST_XY_OFFSETS_M = (-0.005, 0.0, 0.005)
 
 
 class ReconstructionError(RuntimeError):
@@ -80,7 +78,15 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--debug-dir", default="reconstruction_debug", help="Directory for --debug artifacts.")
     parser.add_argument("--overwrite", action="store_true", help="Replace existing reconstruction output arrays.")
     parser.add_argument("--fast-initial-depth", action="store_true",
-                        help="Evaluate 27 candidates and write only episode-initial scene depth.")
+                        help="Evaluate a configurable pitch × XY grid and write only episode-initial scene depth.")
+    parser.add_argument("--fast-pitch-half-deg", type=float, default=5.0,
+                        help="Fast-mode pitch half range in degrees (default: 5).")
+    parser.add_argument("--fast-pitch-count", type=int, default=5,
+                        help="Fast-mode number of evenly spaced pitch values (default: 5).")
+    parser.add_argument("--fast-xy-half-mm", type=float, default=6.0,
+                        help="Fast-mode socket X/Y offset half range in mm (default: 6).")
+    parser.add_argument("--fast-xy-count", type=int, default=5,
+                        help="Fast-mode number of evenly spaced X values and Y values (default: 5).")
     parser.add_argument("--batch-size", type=int, default=64, help="Parallel Isaac Gym candidates.")
     parser.add_argument("--sim-device", default="cuda:0")
     parser.add_argument("--rl-device", default="cuda:0")
@@ -113,6 +119,14 @@ def _parse_args() -> argparse.Namespace:
     fine_intervals = 2.0 * args.fine_pitch_half_deg / args.fine_pitch_step_deg
     if not math.isclose(fine_intervals, round(fine_intervals), rel_tol=0.0, abs_tol=1e-8):
         parser.error("--fine-pitch-step-deg must evenly divide twice --fine-pitch-half-deg")
+    if args.fast_pitch_half_deg < 0:
+        parser.error("--fast-pitch-half-deg must be non-negative")
+    if args.fast_pitch_count < 1 or args.fast_pitch_count % 2 == 0:
+        parser.error("--fast-pitch-count must be a positive odd integer")
+    if args.fast_xy_half_mm < 0:
+        parser.error("--fast-xy-half-mm must be non-negative")
+    if args.fast_xy_count < 1 or args.fast_xy_count % 2 == 0:
+        parser.error("--fast-xy-count must be a positive odd integer")
     if args.near <= 0 or args.far <= args.near:
         parser.error("require 0 < --near < --far")
     if args.write and not args.all:
@@ -328,14 +342,24 @@ def _best_fast(scores: Iterable[CandidateScore], args: argparse.Namespace) -> Ca
     return min(pool, key=lambda item: (not item.success, item.pos_rmse_m, item.rot_rmse_rad))
 
 
-def _fast_candidates(task, data, start: int, end: int) -> list[Candidate]:
-    """Return the fixed 3 pitch by 3x3 socket-XY candidate grid."""
+def _fast_search_values(args: argparse.Namespace) -> tuple[np.ndarray, np.ndarray]:
+    """Return fast-mode pitch degrees and symmetric socket offsets in metres."""
+    pitch_degrees = np.linspace(-args.fast_pitch_half_deg, args.fast_pitch_half_deg,
+                               args.fast_pitch_count)
+    xy_offsets_m = np.linspace(-args.fast_xy_half_mm, args.fast_xy_half_mm,
+                               args.fast_xy_count) / 1000.0
+    return pitch_degrees, xy_offsets_m
+
+
+def _fast_candidates(task, data, start: int, end: int, args: argparse.Namespace) -> list[Candidate]:
+    """Return the configurable fast-mode pitch by socket-XY candidate grid."""
     final_states = np.asarray(data["state"][max(start, end - 10):end], dtype=np.float32)
+    pitch_degrees, xy_offsets_m = _fast_search_values(args)
     candidates = []
-    for pitch_deg in FAST_PITCH_DEGREES:
+    for pitch_deg in pitch_degrees:
         pitch = math.radians(pitch_deg)
         center = _initial_socket_xy(task, final_states, pitch)
-        for offset_x, offset_y in itertools.product(FAST_XY_OFFSETS_M, repeat=2):
+        for offset_x, offset_y in itertools.product(xy_offsets_m, repeat=2):
             candidates.append(Candidate(float(center[0] + offset_x), float(center[1] + offset_y), pitch))
     return candidates
 
@@ -352,7 +376,7 @@ def _encode_scene_depth(raw_depth: np.ndarray, near: float, far: float) -> tuple
 
 def _score_fast_candidates(task, candidates: Sequence[Candidate], data, start: int, end: int,
                            args: argparse.Namespace, progress=None):
-    """Replay 27 candidates while rendering only their reset observation once."""
+    """Replay fast candidates while rendering only their reset observation once."""
     selected = sorted({0, max(0, (end - start) // 2), end - start - 1})
     initial = np.asarray(data["state"][start], dtype=np.float32)
     action = np.asarray(data["action"][start:end], dtype=np.float32)
@@ -553,7 +577,8 @@ def main() -> None:
         for episode in episode_bar:
             start, end = _episode_range(episode, ends)
             if args.fast_initial_depth:
-                candidates = _fast_candidates(task, data, start, end)
+                candidates = _fast_candidates(task, data, start, end, args)
+                fast_pitch_degrees, fast_xy_offsets_m = _fast_search_values(args)
                 replay_steps = math.ceil(len(candidates) / task.num_envs) * (end - start)
                 with tqdm(total=replay_steps, desc=f"episode {episode} replay", unit="step",
                           leave=False, file=sys.stderr) as replay_bar:
@@ -569,8 +594,8 @@ def main() -> None:
                     "best": asdict(best), "candidate_count": len(candidates),
                     "successes": int(sum(item.success for item in scores)), "rgb_scoring": False,
                     "selection": "success_then_eef_position_rmse_then_eef_rotation_rmse",
-                    "pitch_degrees": list(FAST_PITCH_DEGREES),
-                    "xy_offsets_mm": [offset * 1000.0 for offset in FAST_XY_OFFSETS_M],
+                    "pitch_degrees": fast_pitch_degrees.tolist(),
+                    "xy_offsets_mm": (fast_xy_offsets_m * 1000.0).tolist(),
                     "depth_encoding": "inverse_depth_unit_range_with_zero_background",
                     "depth_near": args.near, "depth_far": args.far,
                     "asset_calibration": calibration, "config_sha256": _fingerprint(cfg),

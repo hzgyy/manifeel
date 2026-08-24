@@ -114,16 +114,27 @@ Episode 0 previously selected a `-6.5` degree candidate, so the default `±5`
 degree mode is intentionally not guaranteed to reproduce that result.
 
 For a much faster static-environment approximation, use `--fast-initial-depth`.
-It evaluates only 27 candidates (`[-5, 0, 5]` degrees and `[-5, 0, 5]` mm XY
-offsets), replays each candidate without per-step RGB/tactile rendering, and
-keeps only the reset-frame scene depth. The output is inverse-depth encoded
-with the same `near=0.1`, `far=2.0`, and zero-background convention as
-`front_fingertip_depth`, then repeated within each episode so it can be used as
-a Dataset visual key.
+By default it evaluates 125 candidates: pitch values
+`[-5, -2.5, 0, 2.5, 5]` degrees and a `5×5` socket XY grid with each axis
+`[-6, -3, 0, 3, 6]` mm. It replays each candidate without per-step RGB/tactile
+rendering and keeps only the reset-frame scene depth. The output is
+inverse-depth encoded with the same `near=0.1`, `far=2.0`, and zero-background
+convention as `front_fingertip_depth`, then repeated within each episode so it
+can be used as a Dataset visual key.
+
+The fast grid is configurable without editing code. Keep the counts odd so the
+zero-offset / zero-pitch candidate remains present:
+
+```bash
+--fast-pitch-half-deg 5 --fast-pitch-count 5 \
+--fast-xy-half-mm 6 --fast-xy-count 5
+```
 
 ```bash
 python scripts/reconstruct_usb_scene_depth.py \
   --fast-initial-depth --debug --episodes 0 1 2 \
+  --fast-pitch-half-deg 5 --fast-pitch-count 5 \
+  --fast-xy-half-mm 6 --fast-xy-count 5 \
   --sim-device cuda:1 --rl-device cuda:1 --graphics-device-id 3
 ```
 
