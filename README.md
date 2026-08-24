@@ -79,6 +79,34 @@ overrides. Set `train.wandb_mode: offline` when W&B credentials or network
 access are unavailable. Evaluation refuses to replace an existing output
 directory; explicitly request replacement only when intended:
 
+### Offline USB scene-depth reconstruction
+
+`scripts/reconstruct_usb_scene_depth.py` replays recorded USB demonstrations
+to search the missing socket XY and plug pitch, then reads Isaac Gym's front
+camera `IMAGE_DEPTH` as positive metric Z depth. It is an offline utility and
+does not change normal training/evaluation resets. Start with the non-mutating
+debug pass (the CUDA and Vulkan ordinals must refer to the same physical GPU):
+
+```bash
+python scripts/reconstruct_usb_scene_depth.py \
+  --debug --episodes 0 1 2 \
+  --sim-device cuda:1 --rl-device cuda:1 --graphics-device-id 3
+```
+
+This creates `reconstruction_debug/episode_XXX.mp4` with recorded front RGB,
+replayed RGB, and false-colour depth, plus a JSON search report. After checking
+alignment, reconstruct every episode and write the two arrays below. Existing
+arrays are protected unless `--overwrite` is supplied.
+
+```bash
+python scripts/reconstruct_usb_scene_depth.py --all --write --overwrite \
+  --sim-device cuda:1 --rl-device cuda:1 --graphics-device-id 3
+```
+
+The resulting Zarr keys are `data/front_scene_depth_reconstructed`
+(`float32`, `T×256×256×1`, metres) and
+`data/front_scene_depth_reconstructed_valid` (`bool`).
+
 ```bash
 bash scripts/run.sh --force eval scripts/configs/local/usb_vision.yaml
 ```
