@@ -24,7 +24,7 @@ from PIL import Image, ImageDraw
 from scipy.spatial.transform import Rotation
 from trimesh.ray.ray_triangle import RayMeshIntersector
 from urdfpy import URDF
-from manifeel.utils.usb_front_modalities import USBFrontModalityRenderer
+from manifeel.utils.usb_front_modalities import USBFrontModalityRenderer, normalize_inverse_depth
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -199,12 +199,6 @@ def _draw_signed_max_abs(canvas: np.ndarray, u: float, v: float, value: float, s
     np.copyto(patch, response, where=np.abs(response) > np.abs(patch))
 
 
-def _normalized_inverse_depth(depth: float, near: float, far: float) -> float:
-    clipped = min(max(depth, near), far)
-    # Near points have the largest cue, normalized in inverse-depth space.
-    return (1.0 / clipped - 1.0 / far) / (1.0 / near - 1.0 / far)
-
-
 def _render_depth(
     tip_pixels: np.ndarray,
     tip_depths: np.ndarray,
@@ -218,7 +212,7 @@ def _render_depth(
     output = np.zeros((height, width), dtype=np.float32)
     for pixel, depth, valid in zip(tip_pixels, tip_depths, tip_valid):
         if valid:
-            _draw_max(output, float(pixel[0]), float(pixel[1]), _normalized_inverse_depth(float(depth), near, far), sigma)
+            _draw_max(output, float(pixel[0]), float(pixel[1]), normalize_inverse_depth(float(depth), near, far), sigma)
     return output[..., None]
 
 
@@ -375,8 +369,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--overwrite", action="store_true", help="Replace existing output arrays.")
     parser.add_argument("--dry-run", action="store_true", help="Validate inputs and print derived settings without writing.")
     args = parser.parse_args()
-    if args.near < 0 or args.far <= args.near:
-        parser.error("require 0 <= --near < --far")
+    if args.near <= 0 or args.far <= args.near:
+        parser.error("require 0 < --near < --far")
     if min(args.rows, args.cols) <= 0 or args.preview_count < 0:
         parser.error("rows and cols must be positive; preview-count must not be negative")
     if min(args.fingertip_sigma, args.sigma_min, args.sigma_max, args.normal_gamma, args.shear_gamma) <= 0:

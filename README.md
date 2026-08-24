@@ -113,6 +113,23 @@ previous density can be requested explicitly:
 Episode 0 previously selected a `-6.5` degree candidate, so the default `±5`
 degree mode is intentionally not guaranteed to reproduce that result.
 
+For a much faster static-environment approximation, use `--fast-initial-depth`.
+It evaluates only 27 candidates (`[-5, 0, 5]` degrees and `[-5, 0, 5]` mm XY
+offsets), replays each candidate without per-step RGB/tactile rendering, and
+keeps only the reset-frame scene depth. The output is inverse-depth encoded
+with the same `near=0.1`, `far=2.0`, and zero-background convention as
+`front_fingertip_depth`, then repeated within each episode so it can be used as
+a Dataset visual key.
+
+```bash
+python scripts/reconstruct_usb_scene_depth.py \
+  --fast-initial-depth --debug --episodes 0 1 2 \
+  --sim-device cuda:1 --rl-device cuda:1 --graphics-device-id 3
+```
+
+Fast debug writes one `episode_XXX.png` and JSON per episode. Both fast debug
+and writing show an outer episode tqdm bar and an inner action-replay bar.
+
 ```bash
 python scripts/reconstruct_usb_scene_depth.py --all --write --overwrite \
   --sim-device cuda:1 --rl-device cuda:1 --graphics-device-id 3

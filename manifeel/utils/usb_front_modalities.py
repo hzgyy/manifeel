@@ -36,6 +36,17 @@ def transform_points(matrix: np.ndarray, points: np.ndarray) -> np.ndarray:
     return points @ matrix[:3, :3].T + matrix[:3, 3]
 
 
+def normalize_inverse_depth(depth: np.ndarray | float, near: float = 0.1,
+                            far: float = 2.0) -> np.ndarray | float:
+    """Encode positive camera Z depth like the USB fingertip-depth modality."""
+    if near <= 0.0 or far <= near:
+        raise USBModalityError("require 0 < near < far for inverse-depth encoding")
+    values = np.asarray(depth, dtype=np.float32)
+    clipped = np.clip(values, near, far)
+    encoded = (1.0 / clipped - 1.0 / far) / (1.0 / near - 1.0 / far)
+    return float(encoded) if values.ndim == 0 else encoded.astype(np.float32, copy=False)
+
+
 def force_limits(force_array, percentile: float = 99.5) -> Tuple[float, float, float]:
     """Return normal-positive and shear-absolute percentile limits."""
     normal_values, shear_x_values, shear_y_values = [], [], []
@@ -177,8 +188,7 @@ class USBFrontModalityRenderer:
             depth = np.zeros((self.height, self.width), dtype=np.float32)
             for pixel, point_depth, valid in zip(geometry["tip_pixels"], geometry["tip_depths"], geometry["tip_valid"]):
                 if valid:
-                    clipped = min(max(float(point_depth), self.near), self.far)
-                    value = (1.0 / clipped - 1.0 / self.far) / (1.0 / self.near - 1.0 / self.far)
+                    value = normalize_inverse_depth(float(point_depth), self.near, self.far)
                     self._draw_max(depth, float(pixel[0]), float(pixel[1]), value, self.fingertip_sigma)
             output["front_fingertip_depth"] = depth[..., None]
         if include_saliency:

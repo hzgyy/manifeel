@@ -15,6 +15,7 @@ import hashlib
 import itertools
 import json
 import math
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -25,12 +26,19 @@ import numpy as np
 import zarr
 from omegaconf import OmegaConf
 from scipy.spatial.transform import Rotation
+from tqdm import tqdm
+
+from manifeel.utils.usb_front_modalities import normalize_inverse_depth
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATASET = REPO_ROOT / "data" / "usb_quan_Aug05"
 DEPTH_KEY = "front_scene_depth_reconstructed"
 VALID_KEY = "front_scene_depth_reconstructed_valid"
+INITIAL_DEPTH_KEY = "front_scene_depth_initial_reconstructed"
+INITIAL_VALID_KEY = "front_scene_depth_initial_reconstructed_valid"
+FAST_PITCH_DEGREES = (-5.0, 0.0, 5.0)
+FAST_XY_OFFSETS_M = (-0.005, 0.0, 0.005)
 
 
 class ReconstructionError(RuntimeError):
@@ -71,6 +79,8 @@ def _parse_args() -> argparse.Namespace:
     mode.add_argument("--write", action="store_true", help="Write reconstructed depth arrays (requires --all).")
     parser.add_argument("--debug-dir", default="reconstruction_debug", help="Directory for --debug artifacts.")
     parser.add_argument("--overwrite", action="store_true", help="Replace existing reconstruction output arrays.")
+    parser.add_argument("--fast-initial-depth", action="store_true",
+                        help="Evaluate 27 candidates and write only episode-initial scene depth.")
     parser.add_argument("--batch-size", type=int, default=64, help="Parallel Isaac Gym candidates.")
     parser.add_argument("--sim-device", default="cuda:0")
     parser.add_argument("--rl-device", default="cuda:0")
@@ -87,6 +97,10 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--max-state-pos-rmse", type=float, default=0.02, help="State-fit threshold in metres.")
     parser.add_argument("--max-state-rot-rmse", type=float, default=0.35, help="State-fit threshold in radians.")
     parser.add_argument("--fps", type=float, default=20.0, help="Debug video FPS.")
+    parser.add_argument("--near", type=float, default=0.1,
+                        help="Near plane for fast-mode inverse-depth encoding (default: 0.1 m).")
+    parser.add_argument("--far", type=float, default=2.0,
+                        help="Far plane for fast-mode inverse-depth encoding (default: 2.0 m).")
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
@@ -99,6 +113,8 @@ def _parse_args() -> argparse.Namespace:
     fine_intervals = 2.0 * args.fine_pitch_half_deg / args.fine_pitch_step_deg
     if not math.isclose(fine_intervals, round(fine_intervals), rel_tol=0.0, abs_tol=1e-8):
         parser.error("--fine-pitch-step-deg must evenly divide twice --fine-pitch-half-deg")
+    if args.near <= 0 or args.far <= args.near:
+        parser.error("require 0 < --near < --far")
     if args.write and not args.all:
         parser.error("--write requires --all so output arrays are never only partially reconstructed")
     if args.overwrite and not args.write:
@@ -301,6 +317,102 @@ def _best(scores: Iterable[CandidateScore], args: argparse.Namespace) -> Candida
     return min(pool, key=lambda item: (not item.success, item.rgb_loss, item.pos_rmse_m, item.rot_rmse_rad))
 
 
+def _best_fast(scores: Iterable[CandidateScore], args: argparse.Namespace) -> CandidateScore | None:
+    """Select a successful state-tracking replay without RGB scoring."""
+    scores = list(scores)
+    if not scores:
+        return None
+    valid = [item for item in scores if item.success and item.pos_rmse_m <= args.max_state_pos_rmse
+             and item.rot_rmse_rad <= args.max_state_rot_rmse]
+    pool = valid or [item for item in scores if item.success] or scores
+    return min(pool, key=lambda item: (not item.success, item.pos_rmse_m, item.rot_rmse_rad))
+
+
+def _fast_candidates(task, data, start: int, end: int) -> list[Candidate]:
+    """Return the fixed 3 pitch by 3x3 socket-XY candidate grid."""
+    final_states = np.asarray(data["state"][max(start, end - 10):end], dtype=np.float32)
+    candidates = []
+    for pitch_deg in FAST_PITCH_DEGREES:
+        pitch = math.radians(pitch_deg)
+        center = _initial_socket_xy(task, final_states, pitch)
+        for offset_x, offset_y in itertools.product(FAST_XY_OFFSETS_M, repeat=2):
+            candidates.append(Candidate(float(center[0] + offset_x), float(center[1] + offset_y), pitch))
+    return candidates
+
+
+def _encode_scene_depth(raw_depth: np.ndarray, near: float, far: float) -> tuple[np.ndarray, np.ndarray]:
+    """Match the augment script's inverse-depth encoding with a separate mask."""
+    raw_depth = np.asarray(raw_depth, dtype=np.float32)
+    valid = np.isfinite(raw_depth) & (raw_depth > 0.0)
+    encoded = np.zeros_like(raw_depth, dtype=np.float32)
+    if np.any(valid):
+        encoded[valid] = normalize_inverse_depth(raw_depth[valid], near, far)
+    return encoded[..., None], valid[..., None]
+
+
+def _score_fast_candidates(task, candidates: Sequence[Candidate], data, start: int, end: int,
+                           args: argparse.Namespace, progress=None):
+    """Replay 27 candidates while rendering only their reset observation once."""
+    selected = sorted({0, max(0, (end - start) // 2), end - start - 1})
+    initial = np.asarray(data["state"][start], dtype=np.float32)
+    action = np.asarray(data["action"][start:end], dtype=np.float32)
+    recorded_state = np.asarray(data["state"][start:end], dtype=np.float32)
+    socket_z = float(task.cfg_task.randomize.socket_pos_xyz_initial[2])
+    original_camera_obs = bool(task.cfg_task.env.use_camera_obs)
+    original_shear_force = bool(task.cfg_task.env.use_shear_force)
+    scores, initial_depths, initial_rgbs = [], [], []
+
+    try:
+        # Tactile fields are irrelevant to success/state matching and costly.
+        task.cfg_task.env.use_shear_force = False
+        batch_count = math.ceil(len(candidates) / task.num_envs)
+        for batch_index, offset in enumerate(range(0, len(candidates), task.num_envs), start=1):
+            batch = list(candidates[offset:offset + task.num_envs])
+            valid_count = len(batch)
+            batch += [batch[-1]] * (task.num_envs - valid_count)
+            socket = np.asarray([[item.socket_x, item.socket_y, socket_z] for item in batch], dtype=np.float32)
+            pitch = np.asarray([item.pitch_rad for item in batch], dtype=np.float32)
+            eef_pos = np.repeat(initial[None, :3], task.num_envs, axis=0)
+            eef_quat = np.repeat(initial[None, 3:], task.num_envs, axis=0)
+
+            # reset_replay_candidates ends by computing an observation.  Keep
+            # cameras on for this one initial depth capture, then disable them.
+            task.cfg_task.env.use_camera_obs = True
+            task.reset_replay_candidates(torch.from_numpy(eef_pos), torch.from_numpy(eef_quat),
+                                         torch.from_numpy(socket), torch.from_numpy(pitch))
+            images = task._last_camera_images
+            initial_depths.extend(images["front_depth"][:valid_count].detach().cpu().numpy().astype(np.float32))
+            initial_rgbs.extend(images["front"][:valid_count].detach().cpu().numpy().copy())
+            task.cfg_task.env.use_camera_obs = False
+
+            pos_sq, rot_sq, samples = np.zeros(task.num_envs), np.zeros(task.num_envs), 0
+            success = np.zeros(task.num_envs, dtype=bool)
+            for frame, action_t in enumerate(action):
+                if frame in selected:
+                    pos = task.fingertip_midpoint_pos.detach().cpu().numpy()
+                    quat = task.fingertip_midpoint_quat.detach().cpu().numpy()
+                    pos_sq += np.sum((pos - recorded_state[frame, :3]) ** 2, axis=1)
+                    rot_sq += _quat_angle(quat, recorded_state[frame, 3:]) ** 2
+                    samples += 1
+                actions = np.repeat(action_t[None], task.num_envs, axis=0)
+                task.step(torch.from_numpy(actions).to(task.device))
+                success |= task._check_success().detach().cpu().numpy().astype(bool)
+                if progress is not None:
+                    progress.set_description(f"episode replay {batch_index}/{batch_count}")
+                    progress.update(1)
+
+            for index, candidate in enumerate(batch[:valid_count]):
+                scores.append(CandidateScore(
+                    candidate=candidate, success=bool(success[index]), rgb_loss=0.0,
+                    pos_rmse_m=float(math.sqrt(pos_sq[index] / max(samples, 1))),
+                    rot_rmse_rad=float(math.sqrt(rot_sq[index] / max(samples, 1))),
+                ))
+    finally:
+        task.cfg_task.env.use_camera_obs = original_camera_obs
+        task.cfg_task.env.use_shear_force = original_shear_force
+    return scores, np.asarray(initial_depths, dtype=np.float32), np.asarray(initial_rgbs)
+
+
 def _search(task, data, start: int, end: int, args: argparse.Namespace):
     final_states = np.asarray(data["state"][max(start, end - 10):end], dtype=np.float32)
     coarse: list[Candidate] = []
@@ -329,6 +441,26 @@ def _depth_color(depth: np.ndarray) -> np.ndarray:
         values = np.clip((depth[valid] - .1) / 1.5, 0.0, 1.0)
         scaled[valid] = (255 * (1.0 - values)).astype(np.uint8)
     return cv2.applyColorMap(scaled, cv2.COLORMAP_TURBO)
+
+
+def _normalized_depth_color(depth: np.ndarray) -> np.ndarray:
+    """False colour for an already normalized inverse-depth image."""
+    return cv2.applyColorMap((np.clip(depth, 0.0, 1.0) * 255.0).astype(np.uint8), cv2.COLORMAP_TURBO)
+
+
+def _save_fast_debug(path: Path, recorded_front: np.ndarray, replayed_front: np.ndarray,
+                     encoded_depth: np.ndarray, best: CandidateScore) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    panel = np.concatenate((
+        _as_float_image(recorded_front)[..., ::-1] * 255.0,
+        _as_float_image(replayed_front)[..., ::-1] * 255.0,
+        _normalized_depth_color(encoded_depth[..., 0]),
+    ), axis=1).astype(np.uint8)
+    cv2.putText(panel, f"socket=({best.candidate.socket_x:.4f}, {best.candidate.socket_y:.4f}) "
+                       f"pitch={math.degrees(best.candidate.pitch_rad):+.1f}deg success={best.success}",
+                (6, 18), cv2.FONT_HERSHEY_SIMPLEX, .42, (255, 255, 255), 1, cv2.LINE_AA)
+    if not cv2.imwrite(str(path), panel):
+        raise ReconstructionError(f"could not write fast debug image: {path}")
 
 
 def _debug_writer(path: Path, fps: float):
@@ -381,19 +513,19 @@ def _fingerprint(cfg) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _prepare_output(root_path: Path, overwrite: bool):
+def _prepare_output(root_path: Path, overwrite: bool, depth_key: str, valid_key: str):
     root = zarr.open(str(root_path), mode="a")
     data = root["data"]
-    existing = [key for key in (DEPTH_KEY, VALID_KEY) if key in data]
+    existing = [key for key in (depth_key, valid_key) if key in data]
     if existing and not overwrite:
         raise ReconstructionError(f"existing output key(s): {', '.join(existing)}; re-run with --overwrite")
     for key in existing:
         del data[key]
     front = data["front"]
     chunks = (min(front.chunks[0], front.shape[0]), 256, 256, 1)
-    return root, data.create_dataset(DEPTH_KEY, shape=(*front.shape[:3], 1), chunks=chunks,
+    return root, data.create_dataset(depth_key, shape=(*front.shape[:3], 1), chunks=chunks,
                                      dtype=np.float32, compressor=front.compressor), \
-        data.create_dataset(VALID_KEY, shape=(*front.shape[:3], 1), chunks=chunks,
+        data.create_dataset(valid_key, shape=(*front.shape[:3], 1), chunks=chunks,
                             dtype=bool, compressor=front.compressor)
 
 
@@ -405,7 +537,9 @@ def main() -> None:
     for episode in episodes:
         _episode_range(episode, ends)
 
-    output = _prepare_output(dataset_path, args.overwrite) if args.write else None
+    depth_key = INITIAL_DEPTH_KEY if args.fast_initial_depth else DEPTH_KEY
+    valid_key = INITIAL_VALID_KEY if args.fast_initial_depth else VALID_KEY
+    output = _prepare_output(dataset_path, args.overwrite, depth_key, valid_key) if args.write else None
     config_dir = REPO_ROOT / "manifeel" / "config"
     reports = []
     with hydra.initialize_config_dir(version_base=None, config_dir=str(config_dir)):
@@ -415,46 +549,92 @@ def main() -> None:
             "method": "TacSLTaskUSB success keypoint convention (insertion_frac=1)",
             "note": "The task defines socket-root as its goal keypoint; physical hole alignment is selected by replay success and RGB fit.",
         }
-        for episode in episodes:
+        episode_bar = tqdm(episodes, desc="episodes", unit="episode", file=sys.stderr)
+        for episode in episode_bar:
             start, end = _episode_range(episode, ends)
-            best, coarse, fine = _search(task, data, start, end, args)
-            debug_path = _repo_path(args.debug_dir) / f"episode_{episode:03d}.mp4" if args.debug else None
-            depths = _replay_best(task, best, data, start, end, debug_path, args.fps)
-            report = {
-                "episode": episode, "start": start, "end": end, "best": asdict(best),
-                "coarse_candidates": len(coarse), "fine_candidates": len(fine),
-                "coarse_successes": int(sum(item.success for item in coarse)),
-                "fine_successes": int(sum(item.success for item in fine)),
-                "pitch_search": {
-                    "coarse_half_deg": args.coarse_pitch_half_deg,
-                    "coarse_count": args.coarse_pitch_count,
-                    "fine_half_deg": args.fine_pitch_half_deg,
-                    "fine_step_deg": args.fine_pitch_step_deg,
-                    "no_success_policy": "approximate_candidate",
-                },
-                "asset_calibration": calibration, "config_sha256": _fingerprint(cfg),
-                "plug_length_m": float(task.plug_lengths[0, 0].detach().cpu()),
-                "socket_height_m": float(task.socket_heights[0, 0].detach().cpu()),
-            }
-            reports.append(report)
-            if args.debug:
-                json_path = _repo_path(args.debug_dir) / f"episode_{episode:03d}.json"
-                json_path.parent.mkdir(parents=True, exist_ok=True)
-                json_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-                print(f"debug episode {episode}: {debug_path}")
+            if args.fast_initial_depth:
+                candidates = _fast_candidates(task, data, start, end)
+                replay_steps = math.ceil(len(candidates) / task.num_envs) * (end - start)
+                with tqdm(total=replay_steps, desc=f"episode {episode} replay", unit="step",
+                          leave=False, file=sys.stderr) as replay_bar:
+                    scores, raw_depths, replayed_fronts = _score_fast_candidates(
+                        task, candidates, data, start, end, args, progress=replay_bar)
+                best = _best_fast(scores, args)
+                if best is None:
+                    raise ReconstructionError("internal error: fast candidate grid was empty")
+                best_index = scores.index(best)
+                encoded_depth, valid_mask = _encode_scene_depth(raw_depths[best_index], args.near, args.far)
+                report = {
+                    "episode": episode, "start": start, "end": end, "mode": "fast_initial_depth",
+                    "best": asdict(best), "candidate_count": len(candidates),
+                    "successes": int(sum(item.success for item in scores)), "rgb_scoring": False,
+                    "selection": "success_then_eef_position_rmse_then_eef_rotation_rmse",
+                    "pitch_degrees": list(FAST_PITCH_DEGREES),
+                    "xy_offsets_mm": [offset * 1000.0 for offset in FAST_XY_OFFSETS_M],
+                    "depth_encoding": "inverse_depth_unit_range_with_zero_background",
+                    "depth_near": args.near, "depth_far": args.far,
+                    "asset_calibration": calibration, "config_sha256": _fingerprint(cfg),
+                    "plug_length_m": float(task.plug_lengths[0, 0].detach().cpu()),
+                    "socket_height_m": float(task.socket_heights[0, 0].detach().cpu()),
+                }
+                reports.append(report)
+                episode_bar.set_postfix(successes=report["successes"],
+                                        approx=not best.success, pos_mm=f"{best.pos_rmse_m * 1000.0:.1f}")
+                if args.debug:
+                    debug_path = _repo_path(args.debug_dir) / f"episode_{episode:03d}.png"
+                    _save_fast_debug(debug_path, data["front"][start], replayed_fronts[best_index],
+                                     encoded_depth, best)
+                    json_path = _repo_path(args.debug_dir) / f"episode_{episode:03d}.json"
+                    json_path.parent.mkdir(parents=True, exist_ok=True)
+                    json_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+                    print(f"debug episode {episode}: {debug_path}")
+                else:
+                    _, depth_array, valid_array = output
+                    repeat_shape = (end - start, *encoded_depth.shape)
+                    depth_array[start:end] = np.broadcast_to(encoded_depth, repeat_shape)
+                    valid_array[start:end] = np.broadcast_to(valid_mask, repeat_shape)
+                    print(f"wrote initial depth for episode {episode}: {best.candidate}")
             else:
-                _, depth_array, valid_array = output
-                depth_array[start:end] = depths
-                valid_array[start:end] = depths > 0.0
-                print(f"wrote episode {episode}: {best.candidate}")
+                best, coarse, fine = _search(task, data, start, end, args)
+                debug_path = _repo_path(args.debug_dir) / f"episode_{episode:03d}.mp4" if args.debug else None
+                depths = _replay_best(task, best, data, start, end, debug_path, args.fps)
+                report = {
+                    "episode": episode, "start": start, "end": end, "best": asdict(best),
+                    "coarse_candidates": len(coarse), "fine_candidates": len(fine),
+                    "coarse_successes": int(sum(item.success for item in coarse)),
+                    "fine_successes": int(sum(item.success for item in fine)),
+                    "pitch_search": {
+                        "coarse_half_deg": args.coarse_pitch_half_deg,
+                        "coarse_count": args.coarse_pitch_count,
+                        "fine_half_deg": args.fine_pitch_half_deg,
+                        "fine_step_deg": args.fine_pitch_step_deg,
+                        "no_success_policy": "approximate_candidate",
+                    },
+                    "asset_calibration": calibration, "config_sha256": _fingerprint(cfg),
+                    "plug_length_m": float(task.plug_lengths[0, 0].detach().cpu()),
+                    "socket_height_m": float(task.socket_heights[0, 0].detach().cpu()),
+                }
+                reports.append(report)
+                episode_bar.set_postfix(successes=report["fine_successes"], approx=not best.success)
+                if args.debug:
+                    json_path = _repo_path(args.debug_dir) / f"episode_{episode:03d}.json"
+                    json_path.parent.mkdir(parents=True, exist_ok=True)
+                    json_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+                    print(f"debug episode {episode}: {debug_path}")
+                else:
+                    _, depth_array, valid_array = output
+                    depth_array[start:end] = depths
+                    valid_array[start:end] = depths > 0.0
+                    print(f"wrote episode {episode}: {best.candidate}")
 
     if args.write:
         root_write, _, _ = output
-        root_write.attrs["front_scene_depth_reconstruction"] = json.dumps({
-            "version": 1, "metric": "Isaac Gym front IMAGE_DEPTH converted to positive camera-frame Z metres",
-            "reports": reports,
-        })
-        print(f"wrote data/{DEPTH_KEY} and data/{VALID_KEY} to {dataset_path}")
+        metadata_key = "front_scene_depth_initial_reconstruction" if args.fast_initial_depth \
+            else "front_scene_depth_reconstruction"
+        metric = "inverse-depth [0,1] from Isaac Gym front IMAGE_DEPTH, zero background" \
+            if args.fast_initial_depth else "Isaac Gym front IMAGE_DEPTH converted to positive camera-frame Z metres"
+        root_write.attrs[metadata_key] = json.dumps({"version": 1, "metric": metric, "reports": reports})
+        print(f"wrote data/{depth_key} and data/{valid_key} to {dataset_path}")
 
 
 if __name__ == "__main__":
