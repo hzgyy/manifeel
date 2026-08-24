@@ -142,13 +142,23 @@ Fast debug writes one `episode_XXX.png` and JSON per episode. Both fast debug
 and writing show an outer episode tqdm bar and an inner action-replay bar.
 
 ```bash
-python scripts/reconstruct_usb_scene_depth.py --all --write --overwrite \
+python scripts/reconstruct_usb_scene_depth.py --fast-initial-depth --all --write --overwrite \
+  --fast-pitch-half-deg 5 --fast-pitch-count 5 \
+  --fast-xy-half-mm 6 --fast-xy-count 5 \
   --sim-device cuda:1 --rl-device cuda:1 --graphics-device-id 3
 ```
 
-The resulting Zarr keys are `data/front_scene_depth_reconstructed`
-(`float32`, `T×256×256×1`, metres) and
-`data/front_scene_depth_reconstructed_valid` (`bool`).
+Fast reconstruction writes `data/front_scene_depth` (`float32`,
+`T×256×256×1`, inverse-depth in `[0,1]`) and
+`data/front_scene_depth_valid` (`bool`). It is repeated within an episode and
+is the canonical scene-depth key used by the RGB-S scene-depth task.
+
+To train with it, use `common.task: rgb_s_scene_depth_front` and include
+`front_scene_depth` in `policy.obs_encoder.fusion_keys`. With
+`train.initial_rgb_frame: true`, both `front` RGB and scene depth use their
+episode reset frame; fingertip depth, tactile saliency, and state stay live.
+Evaluation generates the same normalized `front_scene_depth` directly from an
+Isaac Gym depth camera.
 
 ```bash
 bash scripts/run.sh --force eval scripts/configs/local/usb_vision.yaml

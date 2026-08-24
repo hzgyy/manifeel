@@ -60,11 +60,12 @@ class ManifeelDataset(BaseImageDataset):
         self.auxiliary_rgb_target_key = 'front'
         self.auxiliary_fingertip_depth_key = 'front_fingertip_depth'
 
+        available_data_keys = self._zarr_data_keys(zarr_path)
         data_keys = rgb_keys + lowdim_keys
         if self.auxiliary_rgb_reconstruction:
             missing_observations = [
                 key for key in (self.auxiliary_rgb_target_key, self.auxiliary_fingertip_depth_key)
-                if key not in self._zarr_data_keys(zarr_path)
+                if key not in available_data_keys
             ]
             if missing_observations:
                 raise ValueError(
@@ -75,6 +76,12 @@ class ManifeelDataset(BaseImageDataset):
             data_keys.extend((self.auxiliary_rgb_target_key, self.auxiliary_fingertip_depth_key))
         data_keys.append('action')
         data_keys = list(dict.fromkeys(data_keys))
+        missing_data_keys = [key for key in data_keys if key not in available_data_keys]
+        if missing_data_keys:
+            raise ValueError(
+                'dataset is missing required data/' + ', data/'.join(missing_data_keys)
+                + '. Generate the requested visual modalities before training.'
+            )
         
         print("data_keys", data_keys)
     
@@ -193,16 +200,18 @@ class ManifeelDataset(BaseImageDataset):
         # print(f"[degug2] obs keys: {data['obs'].keys()}") 
         return data
     
-    def _use_episode_initial_front(self, sample, idx: int) -> None:
-        """Replace sampled front frames with the source episode's first RGB frame."""
-        if not self.initial_rgb_frame or 'front' not in sample or 'front' not in self.replay_buffer:
+    def _use_episode_initial_visuals(self, sample, idx: int) -> None:
+        """Freeze front RGB and scene depth to their source episode's first frame."""
+        if not self.initial_rgb_frame:
             return
 
         sample_start = int(self.sampler.indices[idx, 0])
         episode_idx = int(np.searchsorted(self.replay_buffer.episode_ends, sample_start, side='right'))
         episode_start = 0 if episode_idx == 0 else int(self.replay_buffer.episode_ends[episode_idx - 1])
-        first_front = self.replay_buffer['front'][episode_start]
-        sample['front'] = np.broadcast_to(first_front, sample['front'].shape).copy()
+        for key in ('front', 'front_scene_depth'):
+            if key in sample and key in self.replay_buffer:
+                first_frame = self.replay_buffer[key][episode_start]
+                sample[key] = np.broadcast_to(first_frame, sample[key].shape).copy()
 
     def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
         sample = self.sampler.sample_sequence(idx)
@@ -213,7 +222,7 @@ class ManifeelDataset(BaseImageDataset):
                 'front_rgb_target': sample[self.auxiliary_rgb_target_key].copy(),
                 'front_fingertip_depth': sample[self.auxiliary_fingertip_depth_key].copy(),
             }
-        self._use_episode_initial_front(sample, idx)
+        self._use_episode_initial_visuals(sample, idx)
 
         data = self._sample_to_data(sample)
         if auxiliary is not None:

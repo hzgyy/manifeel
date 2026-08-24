@@ -35,8 +35,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATASET = REPO_ROOT / "data" / "usb_quan_Aug05"
 DEPTH_KEY = "front_scene_depth_reconstructed"
 VALID_KEY = "front_scene_depth_reconstructed_valid"
-INITIAL_DEPTH_KEY = "front_scene_depth_initial_reconstructed"
-INITIAL_VALID_KEY = "front_scene_depth_initial_reconstructed_valid"
+FAST_DEPTH_KEY = "front_scene_depth"
+FAST_VALID_KEY = "front_scene_depth_valid"
 
 
 class ReconstructionError(RuntimeError):
@@ -561,8 +561,8 @@ def main() -> None:
     for episode in episodes:
         _episode_range(episode, ends)
 
-    depth_key = INITIAL_DEPTH_KEY if args.fast_initial_depth else DEPTH_KEY
-    valid_key = INITIAL_VALID_KEY if args.fast_initial_depth else VALID_KEY
+    depth_key = FAST_DEPTH_KEY if args.fast_initial_depth else DEPTH_KEY
+    valid_key = FAST_VALID_KEY if args.fast_initial_depth else VALID_KEY
     output = _prepare_output(dataset_path, args.overwrite, depth_key, valid_key) if args.write else None
     config_dir = REPO_ROOT / "manifeel" / "config"
     reports = []
@@ -654,7 +654,7 @@ def main() -> None:
 
     if args.write:
         root_write, _, _ = output
-        metadata_key = "front_scene_depth_initial_reconstruction" if args.fast_initial_depth \
+        metadata_key = "front_scene_depth_generation" if args.fast_initial_depth \
             else "front_scene_depth_reconstruction"
         metric = "inverse-depth [0,1] from Isaac Gym front IMAGE_DEPTH, zero background" \
             if args.fast_initial_depth else "Isaac Gym front IMAGE_DEPTH converted to positive camera-frame Z metres"

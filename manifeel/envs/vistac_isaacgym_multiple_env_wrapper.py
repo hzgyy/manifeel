@@ -21,6 +21,7 @@ from manifeel.utils.usb_front_modalities import (
     DEFAULT_URDF,
     USBFrontModalityRenderer,
     USBModalityError,
+    normalize_inverse_depth,
 )
 
 import torch
@@ -56,7 +57,15 @@ class MultipleIsaacEnvWrapper():
         self.render_cache = []
         self.initial_rgb_frame = initial_rgb_frame
         self._initial_front_rgb = None
+        self._initial_front_scene_depth = None
+        self._scene_depth_requested = 'front_scene_depth' in self.cfg['shape_meta']['obs']
+        if self._scene_depth_requested:
+            self._add_front_scene_depth_camera(self.cfg)
         self._start_task(self.cfg)
+        if self._scene_depth_requested:
+            # TacSL keeps all camera tensors in this opt-in cache.  Scene
+            # depth is model-only, so it intentionally stays out of obsDims.
+            self.envs._capture_replay_camera_images = True
         self.light_factor = self.cfg.light_factor
 
         # obtain task observation keys from the shape_meta
@@ -89,6 +98,24 @@ class MultipleIsaacEnvWrapper():
         if not self.vision_obs_keys:
             self.vision_obs_keys = ['front', 'side']
         self.usb_front_renderer = self._create_usb_front_renderer(modality_dataset_path)
+
+    @staticmethod
+    def _add_front_scene_depth_camera(cfg):
+        """Add a depth camera matching front RGB without changing tracked Gym YAML."""
+        OmegaConf.set_struct(cfg, False)
+        cameras = cfg.task.env.camera_configs
+        existing = next((camera for camera in cameras if camera.name == 'front_scene_depth'), None)
+        if existing is not None:
+            if existing.image_type != 'depth':
+                raise ValueError("front_scene_depth camera must use image_type='depth'")
+            return
+        front = next((camera for camera in cameras if camera.name == 'front'), None)
+        if front is None:
+            raise ValueError("front_scene_depth requires a front camera in the Isaac Gym config")
+        depth_camera = OmegaConf.create(OmegaConf.to_container(front, resolve=True))
+        depth_camera.name = 'front_scene_depth'
+        depth_camera.image_type = 'depth'
+        cameras.append(depth_camera)
 
     def _create_usb_front_renderer(self, dataset_path):
         requested = {"front_fingertip_depth", "front_tactile_saliency"} & set(self.task_obs_keys)
@@ -206,6 +233,10 @@ class MultipleIsaacEnvWrapper():
             self._initial_front_rgb = obs['front'].copy()
         else:
             self._initial_front_rgb = None
+        if self.initial_rgb_frame and 'front_scene_depth' in obs:
+            self._initial_front_scene_depth = obs['front_scene_depth'].copy()
+        else:
+            self._initial_front_scene_depth = None
         obs = self._apply_obs_by_keys(obs)
         return obs
     
@@ -301,6 +332,16 @@ class MultipleIsaacEnvWrapper():
         ee_quat = tf_obs['ee_quat']
         state = np.concatenate([ee_pos, ee_quat], axis=1)  # Shape: [2, 6]
         tf_obs['state'] = state
+        if self._scene_depth_requested:
+            images = getattr(self.envs, '_last_camera_images', None)
+            if images is None or 'front_scene_depth' not in images:
+                raise RuntimeError('front_scene_depth camera image was not captured by Isaac Gym')
+            raw_depth = images['front_scene_depth'].detach().cpu().numpy()
+            valid = np.isfinite(raw_depth) & (raw_depth > 0.0)
+            scene_depth = np.zeros_like(raw_depth, dtype=np.float32)
+            if np.any(valid):
+                scene_depth[valid] = normalize_inverse_depth(raw_depth[valid])
+            tf_obs['front_scene_depth'] = scene_depth[:, None]
         if self.usb_front_renderer is not None:
             include_depth = 'front_fingertip_depth' in self.task_obs_keys
             include_saliency = 'front_tactile_saliency' in self.task_obs_keys
@@ -324,6 +365,8 @@ class MultipleIsaacEnvWrapper():
         task_obs = {key: obs[key] for key in self.task_obs_keys if key in obs}
         if self._initial_front_rgb is not None and 'front' in task_obs:
             task_obs['front'] = self._initial_front_rgb
+        if self._initial_front_scene_depth is not None and 'front_scene_depth' in task_obs:
+            task_obs['front_scene_depth'] = self._initial_front_scene_depth
         return task_obs
 
     def _update_observation_space(self, observation_space):

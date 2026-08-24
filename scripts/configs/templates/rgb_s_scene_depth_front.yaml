@@ -1,0 +1,36 @@
+# Copy to scripts/configs/local/ after generating data/front_scene_depth.
+common:
+  experiment_name: usb_rgb_s_scene_depth_front
+  task: rgb_s_scene_depth_front
+  dataset_path: data/usb_quan_Aug05
+  isaacgym_config: isaacgym_config_usb.yaml
+
+device:
+  gpu_index: 0
+  graphics_device_id: 0
+
+train:
+  config_name: train_rgb_s_diffusion_workspace.yaml
+  seed: 42
+  num_epochs: 200
+  num_demos: 50
+  output_dir: data/outputs/${common.experiment_name}/${train.seed}
+  wandb_project: manifeel
+  wandb_mode: disabled
+  checkpoint_mode: eval_only
+  # Freeze front RGB and scene depth at reset; fingertip depth, saliency, and state stay live.
+  initial_rgb_frame: true
+  auxiliary_rgb_reconstruction:
+    enabled: false
+    loss_weight: 0.1
+    output_size: 128
+    contact_weight: 4.0
+    fingertip_depth_threshold: 0.01
+    roi_dilation_radius: 32
+  hydra_overrides:
+    - policy.obs_encoder.fusion_keys=[front_fingertip_depth,front_tactile_saliency,front_scene_depth]
+
+eval:
+  checkpoint: ${train.output_dir}/checkpoints/latest.ckpt
+  output_dir: data/evaluations/${common.experiment_name}/${train.seed}
+  hydra_overrides: []
