@@ -76,13 +76,29 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--rl-device", default="cuda:0")
     parser.add_argument("--graphics-device-id", type=int, default=0,
                         help="Vulkan physical-device ordinal, not necessarily CUDA ordinal.")
-    parser.add_argument("--pitch-deg", type=float, default=10.0, help="Coarse pitch half range in degrees.")
+    parser.add_argument("--coarse-pitch-half-deg", type=float, default=5.0,
+                        help="Coarse pitch half range in degrees (default: 5).")
+    parser.add_argument("--coarse-pitch-count", type=int, default=5,
+                        help="Number of evenly spaced coarse pitch values (default: 5).")
+    parser.add_argument("--fine-pitch-half-deg", type=float, default=1.0,
+                        help="Fine pitch half range around the coarse winner in degrees (default: 1).")
+    parser.add_argument("--fine-pitch-step-deg", type=float, default=0.5,
+                        help="Fine pitch step in degrees (default: 0.5).")
     parser.add_argument("--max-state-pos-rmse", type=float, default=0.02, help="State-fit threshold in metres.")
     parser.add_argument("--max-state-rot-rmse", type=float, default=0.35, help="State-fit threshold in radians.")
     parser.add_argument("--fps", type=float, default=20.0, help="Debug video FPS.")
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
+    if args.coarse_pitch_half_deg < 0:
+        parser.error("--coarse-pitch-half-deg must be non-negative")
+    if args.coarse_pitch_count < 1 or args.coarse_pitch_count % 2 == 0:
+        parser.error("--coarse-pitch-count must be a positive odd integer")
+    if args.fine_pitch_half_deg < 0 or args.fine_pitch_step_deg <= 0:
+        parser.error("fine pitch range must be non-negative and --fine-pitch-step-deg must be positive")
+    fine_intervals = 2.0 * args.fine_pitch_half_deg / args.fine_pitch_step_deg
+    if not math.isclose(fine_intervals, round(fine_intervals), rel_tol=0.0, abs_tol=1e-8):
+        parser.error("--fine-pitch-step-deg must evenly divide twice --fine-pitch-half-deg")
     if args.write and not args.all:
         parser.error("--write requires --all so output arrays are never only partially reconstructed")
     if args.overwrite and not args.write:
@@ -288,7 +304,9 @@ def _best(scores: Iterable[CandidateScore], args: argparse.Namespace) -> Candida
 def _search(task, data, start: int, end: int, args: argparse.Namespace):
     final_states = np.asarray(data["state"][max(start, end - 10):end], dtype=np.float32)
     coarse: list[Candidate] = []
-    for pitch in np.linspace(-math.radians(args.pitch_deg), math.radians(args.pitch_deg), 9):
+    for pitch in np.linspace(-math.radians(args.coarse_pitch_half_deg),
+                             math.radians(args.coarse_pitch_half_deg),
+                             args.coarse_pitch_count):
         centre = _initial_socket_xy(task, final_states, float(pitch))
         coarse.extend(_grid(centre, .008, .002, float(pitch), 0.0, 1.0))
     coarse_scores = _score_candidates(task, coarse, data, start, end, args)
@@ -296,18 +314,9 @@ def _search(task, data, start: int, end: int, args: argparse.Namespace):
     if best_coarse is None:
         raise ReconstructionError("internal error: coarse candidate grid was empty")
 
-    if not any(item.success for item in coarse_scores):
-        # Bounded fallback matching the complete task randomization box.  This
-        # is deliberately a grid, never an unbounded random retry loop.
-        fallback = [Candidate(float(x), float(y), float(p))
-                    for p, x, y in itertools.product(
-                        np.linspace(-math.radians(args.pitch_deg), math.radians(args.pitch_deg), 9),
-                        np.linspace(.45, .55, 11), np.linspace(-.05, .05, 11))]
-        coarse_scores.extend(_score_candidates(task, fallback, data, start, end, args))
-        best_coarse = _best(coarse_scores, args)
-
     fine = _grid(np.array([best_coarse.candidate.socket_x, best_coarse.candidate.socket_y]),
-                 .002, .0005, best_coarse.candidate.pitch_rad, math.radians(2.0), math.radians(.5))
+                 .002, .0005, best_coarse.candidate.pitch_rad,
+                 math.radians(args.fine_pitch_half_deg), math.radians(args.fine_pitch_step_deg))
     fine_scores = _score_candidates(task, fine, data, start, end, args)
     best = _best(fine_scores, args) or best_coarse
     return best, coarse_scores, fine_scores
@@ -416,6 +425,13 @@ def main() -> None:
                 "coarse_candidates": len(coarse), "fine_candidates": len(fine),
                 "coarse_successes": int(sum(item.success for item in coarse)),
                 "fine_successes": int(sum(item.success for item in fine)),
+                "pitch_search": {
+                    "coarse_half_deg": args.coarse_pitch_half_deg,
+                    "coarse_count": args.coarse_pitch_count,
+                    "fine_half_deg": args.fine_pitch_half_deg,
+                    "fine_step_deg": args.fine_pitch_step_deg,
+                    "no_success_policy": "approximate_candidate",
+                },
                 "asset_calibration": calibration, "config_sha256": _fingerprint(cfg),
                 "plug_length_m": float(task.plug_lengths[0, 0].detach().cpu()),
                 "socket_height_m": float(task.socket_heights[0, 0].detach().cpu()),

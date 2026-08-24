@@ -98,6 +98,21 @@ replayed RGB, and false-colour depth, plus a JSON search report. After checking
 alignment, reconstruct every episode and write the two arrays below. Existing
 arrays are protected unless `--overwrite` is supplied.
 
+The default speed-oriented pitch search uses coarse values
+`[-5, -2.5, 0, 2.5, 5]` degrees and a five-value fine search around the coarse
+winner (`±1` degree, `0.5` degree steps): 810 candidates rather than the former
+1458. It does not expand if no candidate succeeds; that episode's JSON will
+show `best.success: false`, and its depth is only an approximate replay. The
+previous density can be requested explicitly:
+
+```bash
+--coarse-pitch-half-deg 10 --coarse-pitch-count 9 \
+--fine-pitch-half-deg 2 --fine-pitch-step-deg 0.5
+```
+
+Episode 0 previously selected a `-6.5` degree candidate, so the default `±5`
+degree mode is intentionally not guaranteed to reproduce that result.
+
 ```bash
 python scripts/reconstruct_usb_scene_depth.py --all --write --overwrite \
   --sim-device cuda:1 --rl-device cuda:1 --graphics-device-id 3
