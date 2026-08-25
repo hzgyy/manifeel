@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Play front RGB, fingertip depth, tactile saliency, and TacFF stored in a Zarr dataset.
+"""Play front RGB, depth, tactile saliency, and TacFF stored in a Zarr dataset.
 
 Examples:
     python scripts/visualize_usb_front_modalities.py
@@ -68,8 +68,6 @@ def _validate_dataset(dataset_path: Path, modalities: Sequence[str]):
         raise VisualizationError("dataset must contain data/ and meta/episode_ends")
     data = root["data"]
     required = ["front"]
-    if "depth" in modalities:
-        required.append("front_fingertip_depth")
     if "saliency" in modalities:
         required.append("front_tactile_saliency")
     if "tacff" in modalities:
@@ -77,6 +75,12 @@ def _validate_dataset(dataset_path: Path, modalities: Sequence[str]):
     missing = [key for key in required if key not in data]
     if missing:
         raise VisualizationError(f"missing required data array(s): {', '.join(missing)}")
+    if "depth" in modalities and not any(
+        key in data for key in ("front_fingertip_depth", "front_scene_depth")
+    ):
+        raise VisualizationError(
+            "--modalities depth requires data/front_fingertip_depth or data/front_scene_depth"
+        )
 
     front = data["front"]
     if front.ndim != 4 or front.shape[-1] != 3:
@@ -90,6 +94,11 @@ def _validate_dataset(dataset_path: Path, modalities: Sequence[str]):
     for key in required[1:]:
         if tuple(data[key].shape) != expected[key]:
             raise VisualizationError(f"data/{key} must have shape {expected[key]}, got {data[key].shape}")
+    for key in ("front_fingertip_depth", "front_scene_depth"):
+        if key in data and tuple(data[key].shape) != (frame_count, height, width, 1):
+            raise VisualizationError(
+                f"data/{key} must have shape {(frame_count, height, width, 1)}, got {data[key].shape}"
+            )
 
     episode_ends = np.asarray(root["meta/episode_ends"][:], dtype=np.int64)
     if episode_ends.ndim != 1 or len(episode_ends) == 0 or episode_ends[-1] != frame_count:
@@ -124,14 +133,14 @@ def _label(image: np.ndarray, title: str) -> np.ndarray:
     return labeled
 
 
-def _depth_panels(depth: np.ndarray, front_bgr: np.ndarray) -> list[tuple[str, np.ndarray]]:
+def _depth_panels(depth: np.ndarray, front_bgr: np.ndarray, name: str) -> list[tuple[str, np.ndarray]]:
     value = np.clip(np.asarray(depth, dtype=np.float32).squeeze(-1), 0.0, 1.0)
     gray = (value * 255.0).astype(np.uint8)
     gray_bgr = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
     colored = cv2.applyColorMap(gray, cv2.COLORMAP_TURBO)
     return [
-        ("fingertip depth", gray_bgr),
-        ("depth + front RGB", cv2.addWeighted(front_bgr, 0.5, colored, 0.5, 0.0)),
+        (name, gray_bgr),
+        (f"{name} + front RGB", cv2.addWeighted(front_bgr, 0.5, colored, 0.5, 0.0)),
     ]
 
 
@@ -186,7 +195,14 @@ def _compose_frame(data, frame_index: int, modalities: Sequence[str]) -> np.ndar
     if "rgb" in modalities:
         panels.append(("front RGB", front_bgr))
     if "depth" in modalities:
-        panels.extend(_depth_panels(data["front_fingertip_depth"][frame_index], front_bgr))
+        if "front_fingertip_depth" in data:
+            panels.extend(_depth_panels(
+                data["front_fingertip_depth"][frame_index], front_bgr, "fingertip depth"
+            ))
+        if "front_scene_depth" in data:
+            panels.extend(_depth_panels(
+                data["front_scene_depth"][frame_index], front_bgr, "scene depth"
+            ))
     if "saliency" in modalities:
         panels.extend(_saliency_panels(data["front_tactile_saliency"][frame_index], front_bgr))
     if "tacff" in modalities:
