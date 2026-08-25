@@ -1046,6 +1046,11 @@ def run_simulation_evaluation(
     xyz_params = None
     fingertip_xyz_mask = None
     site_map = None
+    # These masks are only meaningful for legacy MuJoCo robot_only /
+    # object_only visual streams. ManiFeel does not render those streams, but
+    # test() has a shared signature, so always provide explicit None values.
+    robot_mask = None
+    object_mask = None
     if not _is_manifeel_env(env):
         if visual_inputs.uses_saliency(visual_streams):
             _ensure_rgbs_dependencies()

@@ -36,7 +36,7 @@ python Imitation/evaluate_rgbs.py \
   evaluate=manifeel_usb \
   data.dataset_path="${DATASET_PATH}" \
   data.use_low_freq_image="${USE_LOW_FREQ_IMAGE}" \
-  data.visual_streams="${VISUAL_STREAMS}" \
+  "data.visual_streams='${VISUAL_STREAMS}'" \
   model.chunk_size="${CHUNK_SIZE}" \
   training.device="${DEVICE}" \
   evaluate.seed="${EVAL_SEED}" \
@@ -44,4 +44,4 @@ python Imitation/evaluate_rgbs.py \
   evaluate.num_episodes="${NUM_EPISODES}" \
   evaluate.env.max_steps="${MAX_STEPS}" \
   evaluate.env.use_viewer="${USE_VIEWER}" \
-  "evaluate.env.isaacgym_overrides=[sim_device=cuda:${GPU_INDEX},rl_device=cuda:${GPU_INDEX},graphics_device_id=${GRAPHICS_DEVICE_ID}]"
+  "evaluate.env.isaacgym_overrides=[\"sim_device=cuda:${GPU_INDEX}\",\"rl_device=cuda:${GPU_INDEX}\",\"graphics_device_id=${GRAPHICS_DEVICE_ID}\"]"

@@ -12,6 +12,7 @@ import isaacgym  # noqa: F401
 
 from pathlib import Path
 from typing import Dict
+from contextlib import contextmanager
 
 import numpy as np
 from hydra import compose, initialize_config_dir
@@ -51,33 +52,59 @@ class ManifeelIsaacGymEnv:
         self._episode_success = False
         self._latest_raw_obs = None
 
-        cfg = self._compose_isaacgym_config(isaacgym_cfg_name, list(isaacgym_overrides or []))
-        OmegaConf.set_struct(cfg, False)
-        cfg.num_envs = 1
-        cfg.headless = not bool(use_viewer)
-        cfg.force_render = True
-        cfg.capture_video = False
-        cfg.shape_meta = OmegaConf.create(self._shape_meta())
-        self._wrapper = MultipleIsaacEnvWrapper(
-            cfg,
-            modality_dataset_path=self.dataset_path,
-            # The evaluator itself owns the first-frame cache so @visual and
-            # @live components can coexist in one stream.
-            initial_rgb_frame=False,
-        )
+        if isinstance(isaacgym_overrides, str):
+            raise ValueError(
+                "evaluate.env.isaacgym_overrides must be a YAML list of strings, not one string. "
+                'Use ["sim_device=cuda:0","rl_device=cuda:0","graphics_device_id=0"].'
+            )
+        # TacSL constructors perform their own hydra.compose(...) calls for
+        # base/task/asset configs. Keep ManiFeel's config tree active through
+        # *both* the top-level compose and MultipleIsaacEnvWrapper creation.
+        with self._manifeel_hydra_context():
+            cfg = compose(
+                config_name=str(isaacgym_cfg_name),
+                overrides=list(isaacgym_overrides or []),
+            )
+            OmegaConf.set_struct(cfg, False)
+            cfg.num_envs = 1
+            cfg.headless = not bool(use_viewer)
+            cfg.force_render = True
+            cfg.capture_video = False
+            cfg.shape_meta = OmegaConf.create(self._shape_meta())
+            self._wrapper = MultipleIsaacEnvWrapper(
+                cfg,
+                modality_dataset_path=self.dataset_path,
+                # The evaluator itself owns the first-frame cache so @visual
+                # and @live components can coexist in one stream.
+                initial_rgb_frame=False,
+            )
         self.seed(self._seed_value)
 
     @staticmethod
-    def _compose_isaacgym_config(config_name: str, overrides):
+    @contextmanager
+    def _manifeel_hydra_context():
+        """Temporarily make all nested TacSL Hydra composes use ManiFeel."""
         config_dir = Path(__file__).resolve().parents[1] / "manifeel" / "config"
-        # Imitation's @hydra.main already owns GlobalHydra.  The ManiFeel
-        # simulation config is a second, independent config tree, and nothing
-        # after construction needs the outer compose context.
+        # ACT's outer @hydra.main owns GlobalHydra, whereas this composition
+        # must use ManiFeel's independent config tree. Temporarily install the
+        # latter, then restore the exact outer Hydra instance so evaluation can
+        # continue to use its own configuration afterwards.
         global_hydra = GlobalHydra.instance()
-        if global_hydra.is_initialized():
+        outer_hydra = global_hydra.hydra if global_hydra.is_initialized() else None
+        if outer_hydra is not None:
             global_hydra.clear()
-        with initialize_config_dir(version_base=None, config_dir=str(config_dir)):
-            return compose(config_name=str(config_name), overrides=overrides)
+        try:
+            with initialize_config_dir(version_base=None, config_dir=str(config_dir)):
+                yield
+        finally:
+            if outer_hydra is not None:
+                # initialize_config_dir restores the singleton state it saw on
+                # entry (None here). Fetch the current singleton again before
+                # restoring ACT's outer instance.
+                restored_global_hydra = GlobalHydra.instance()
+                if restored_global_hydra.is_initialized():
+                    restored_global_hydra.clear()
+                restored_global_hydra.initialize(outer_hydra)
 
     def _shape_meta(self) -> Dict:
         obs = {
