@@ -1,0 +1,24 @@
+_target_: envs.sim_tasks.assemble_charger.AssembleChargerWrapper
+
+xml_path: null
+base_mode: auto
+seed: 42
+use_viewer: false
+render_cameras: false
+max_steps: 500
+
+rand_dict:
+  charger_pos: 0.0
+  charger_rot: 0.0
+  receptacle_pos: 0.05
+  receptacle_rot: 20.0
+  curve: 0.05
+  light_pos: 0.3
+  light_dir: 0.1
+  light_intensity: 0.4
+  pause_duration: 0.0
+
+camera_config:
+  third_person_cam1:
+    width: 224
+    height: 224

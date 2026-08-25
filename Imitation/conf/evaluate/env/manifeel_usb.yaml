@@ -1,0 +1,9 @@
+_target_: Imitation.manifeel_isaacgym_env.ManifeelIsaacGymEnv
+
+dataset_path: ${data.dataset_path}
+visual_streams: ${data.visual_streams}
+isaacgym_cfg_name: isaacgym_config_usb.yaml
+isaacgym_overrides: []
+seed: ${evaluate.seed}
+max_steps: 300
+use_viewer: false

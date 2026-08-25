@@ -1,0 +1,10 @@
+enabled: true
+project: hwdex
+entity: null
+name: null
+group: ${exp_name}
+job_type: train
+mode: offline
+tags: []
+notes: null
+log_code: false
