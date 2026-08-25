@@ -19,6 +19,9 @@ tactile_mode: average
 obs_history_len: 1
 pad_before: true
 pad_after: true
+# Keep 0 for the full task. A positive value excludes this many terminal
+# observation/action steps from every trajectory without changing the Zarr.
+trim_final_steps: 0
 
 # Existing ACT semantics: only @visual components in the first stream are
 # cached from the episode's first frame. @live components remain current.

@@ -414,6 +414,12 @@ class ManifeelZarrDataset(Dataset):
         self.obs_history_len = int(getattr(cfg, "obs_history_len", 1))
         self.pad_before = bool(getattr(cfg, "pad_before", True))
         self.pad_after = bool(getattr(cfg, "pad_after", True))
+        trim_final_steps = getattr(cfg, "trim_final_steps", 0)
+        if isinstance(trim_final_steps, bool) or int(trim_final_steps) != trim_final_steps:
+            raise ValueError("data.trim_final_steps must be a non-negative integer.")
+        self.trim_final_steps = int(trim_final_steps)
+        if self.trim_final_steps < 0:
+            raise ValueError("data.trim_final_steps must be a non-negative integer.")
         self.use_low_freq_image = bool(getattr(cfg, "use_low_freq_image", False))
         self.image_update_interval = int(getattr(cfg, "image_update_interval", 1))
         self.image_update_offset = int(getattr(cfg, "image_update_offset", 0))
@@ -462,19 +468,35 @@ class ManifeelZarrDataset(Dataset):
             raise ValueError("state/action length does not match meta/episode_ends.")
         self.qpos_dim = int(data["state"].shape[-1])
         self.episode_lengths = {}
+        self.original_episode_lengths = {}
         self.index = []
+        raw_sample_count = 0
         for ep_id in episode_ids:
             if ep_id < 0 or ep_id >= len(self.episode_ends):
                 raise IndexError(f"Episode {ep_id} is outside [0, {len(self.episode_ends) - 1}].")
             start, end = self._episode_bounds(ep_id)
-            ep_length = end - start
+            original_ep_length = end - start
+            ep_length = original_ep_length - self.trim_final_steps
+            if ep_length <= 0:
+                raise ValueError(
+                    f"data.trim_final_steps={self.trim_final_steps} removes every step from "
+                    f"episode {ep_id} (length={original_ep_length})."
+                )
+            self.original_episode_lengths[ep_id] = original_ep_length
             self.episode_lengths[ep_id] = ep_length
             start_t = 0 if self.pad_before else self.obs_history_len - 1
+            raw_end_t = original_ep_length if self.pad_after else original_ep_length - self.chunk_size + 1
+            raw_sample_count += max(0, raw_end_t - start_t)
             end_t = ep_length if self.pad_after else ep_length - self.chunk_size + 1
             for timestep in range(start_t, max(start_t, end_t)):
                 self.index.append((ep_id, timestep, ep_length))
 
         print(f"ManiFeel Zarr dataset loaded: {len(self.index)} samples from {len(episode_ids)} episodes")
+        if self.trim_final_steps:
+            print(
+                f"Trimmed final {self.trim_final_steps} step(s) per episode: "
+                f"{raw_sample_count} -> {len(self.index)} effective samples"
+            )
         print(f"Action chunk size: {self.chunk_size}, Obs history length: {self.obs_history_len}")
         print(f"Visual streams: {self.visual_stream_names}, state dim: {self.qpos_dim}")
 
@@ -531,7 +553,8 @@ class ManifeelZarrDataset(Dataset):
         data = self._open_root()["data"]
         states, actions, tactiles = [], [], []
         for ep_id in self.episode_ids:
-            start, end = self._episode_bounds(ep_id)
+            start, _ = self._episode_bounds(ep_id)
+            end = start + self.episode_lengths[ep_id]
             states.append(np.asarray(data["state"][start:end], dtype=np.float32))
             actions.append(np.asarray(data["action"][start:end], dtype=np.float32))
             if self.include_tactile_force_field:
