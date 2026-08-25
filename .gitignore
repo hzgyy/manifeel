@@ -205,3 +205,4 @@ Imitation/scripts/train/local/
 !Imitation/conf/evaluate/env/
 !Imitation/conf/evaluate/env/*.yaml
 !Imitation/conf/wandb/
+!Imitation/conf/data/

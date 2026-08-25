@@ -1,0 +1,25 @@
+# Data loading and preprocessing configuration
+dataset_path: "Demos/charger/glider.hdf5"
+
+# Dataset split ratios
+train_ratio: 0.9
+val_ratio: 0.1
+dataloader_seed: 42
+
+# Camera settings
+camera_names:
+  - wrist_cam
+  - third_person_cam1
+image_size: [224, 224]
+
+# Normalization
+normalize_state: true
+normalize_action: true
+
+# Tactile mode is fixed to per-fingertip averages [thumb, index, mid, ring, pinky].
+tactile_mode: "average"
+
+# Observation history settings
+obs_history_len: 1
+pad_before: true
+pad_after: true

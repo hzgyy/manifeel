@@ -1,0 +1,34 @@
+# ManiFeel USB demonstrations stored in the flat diffusion-policy Zarr format.
+dataset_format: manifeel_zarr
+dataset_path: data/usb_quan_Aug05
+
+train_ratio: 0.9
+val_ratio: 0.1
+dataloader_seed: 42
+shuffle_episodes: false
+
+image_size: [224, 224]
+normalize_state: true
+normalize_action: true
+
+# Kept false for ACT.  Set true only when a future model explicitly consumes
+# data/tactile_force_field_right as a separate non-image input.
+include_tactile_force_field: false
+tactile_mode: average
+
+obs_history_len: 1
+pad_before: true
+pad_after: true
+
+# Existing ACT semantics: only @visual components in the first stream are
+# cached from the episode's first frame. @live components remain current.
+use_low_freq_image: false
+image_update_interval: 1
+image_update_offset: 0
+state_input_mode: full
+
+visual_input_mode: custom
+visual_base_camera: front
+# This checked-in USB dataset contains RGB, fingertip depth and saliency.
+# Add ``+scene_depth@visual`` after generating data/front_scene_depth.
+visual_streams: "front=front:rgb@visual+fingertip_depth@live+tactile_saliency@live"
