@@ -103,15 +103,25 @@ class RGBSEarlyFusionObsEncoder(ModuleAttrMixin):
         return (value + 1.0) * 0.5
 
     def fused_image(self, obs_dict: Dict[str, torch.Tensor]) -> torch.Tensor:
-        front = obs_dict[self.front_key]
+        # Use the actual ResNet device as the single source of truth.  This
+        # also protects external runners whose observation-transfer device is
+        # stale after checkpoint/EMA loading.
+        backbone_weight = next(self.backbone.parameters())
+        device, dtype = backbone_weight.device, backbone_weight.dtype
+        front = obs_dict[self.front_key].to(device=device, dtype=dtype)
         if tuple(front.shape[1:]) != self.key_shape_map[self.front_key]:
             raise ValueError(f"{self.front_key} expected {self.key_shape_map[self.front_key]}, got {tuple(front.shape[1:])}")
         front = self._recover_image_range(front)
         if self.imagenet_norm:
-            front = (front - self.imagenet_mean) / self.imagenet_std
+            # Buffers normally follow ``policy.to(device)``.  Align them to
+            # the incoming observation as a safe guard for external eval
+            # paths that restore/move policy components independently.
+            mean = self.imagenet_mean.to(device=front.device, dtype=front.dtype)
+            std = self.imagenet_std.to(device=front.device, dtype=front.dtype)
+            front = (front - mean) / std
         images = [front]
         for key in self.fusion_keys:
-            value = obs_dict[key]
+            value = obs_dict[key].to(device=device, dtype=dtype)
             if tuple(value.shape[1:]) != self.key_shape_map[key]:
                 raise ValueError(f"{key} expected {self.key_shape_map[key]}, got {tuple(value.shape[1:])}")
             # Keep depth [0,1] and saliency normal/shear [0,1]/[-1,1] values.
@@ -123,7 +133,7 @@ class RGBSEarlyFusionObsEncoder(ModuleAttrMixin):
         features = [self.backbone(image)]
         batch_size = image.shape[0]
         for key in self.lowdim_keys:
-            value = obs_dict[key]
+            value = obs_dict[key].to(device=image.device, dtype=image.dtype)
             if value.shape[0] != batch_size or tuple(value.shape[1:]) != self.key_shape_map[key]:
                 raise ValueError(f"{key} has incompatible shape {tuple(value.shape)}")
             features.append(value)
