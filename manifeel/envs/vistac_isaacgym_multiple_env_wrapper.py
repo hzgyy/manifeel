@@ -20,6 +20,7 @@ from manifeel.utils.usb_front_modalities import (
     DEFAULT_TASK_CONFIG,
     DEFAULT_URDF,
     USBFrontModalityRenderer,
+    TorchUSBFrontModalityRenderer,
     USBModalityError,
     normalize_inverse_depth,
 )
@@ -98,6 +99,10 @@ class MultipleIsaacEnvWrapper():
         if not self.vision_obs_keys:
             self.vision_obs_keys = ['front', 'side']
         self.usb_front_renderer = self._create_usb_front_renderer(modality_dataset_path)
+        self.usb_front_torch_renderer = (
+            TorchUSBFrontModalityRenderer(self.usb_front_renderer)
+            if self.usb_front_renderer is not None else None
+        )
 
     @staticmethod
     def _add_front_scene_depth_camera(cfg):
@@ -223,6 +228,20 @@ class MultipleIsaacEnvWrapper():
 
         return obs, reward, reset, info
 
+    def step_torch(self, actions):
+        """Step Isaac Gym without materializing observations/actions on CPU.
+
+        This is intentionally separate from ``step``: training, video and
+        legacy runners retain their established NumPy behavior.
+        """
+        if not isinstance(actions, torch.Tensor):
+            raise TypeError("step_torch expects a CUDA torch.Tensor action batch")
+        actions = actions.to(device=self.envs.device, dtype=torch.float32)
+        obs, _, reset, info = self.envs.step(actions)
+        transformed = self._transform_obs_torch(obs['obs'])
+        # Existing ACT success semantics use the task reset/success signal.
+        return self._apply_obs_by_keys_torch(transformed), reset.float(), reset.bool(), info
+
     def reset(self):
         self.envs.reset_idx(torch.arange(self.num_envs))
         self.envs.compute_observations()
@@ -239,6 +258,14 @@ class MultipleIsaacEnvWrapper():
             self._initial_front_scene_depth = None
         obs = self._apply_obs_by_keys(obs)
         return obs
+
+    def reset_torch(self):
+        """Reset and return only policy observations as CUDA tensors."""
+        device = torch.device(self.envs.device)
+        self.envs.reset_idx(torch.arange(self.num_envs, device=device, dtype=torch.long))
+        self.envs.compute_observations()
+        obs = self.envs.reset()
+        return self._apply_obs_by_keys_torch(self._transform_obs_torch(obs['obs']))
     
     def render(self, mode="rgb_array"):
         if self.render_cache is None:
@@ -361,6 +388,53 @@ class MultipleIsaacEnvWrapper():
 
         return tf_obs
 
+    def _transform_obs_torch(self, obs):
+        """GPU-only counterpart of ``_transform_obs_data`` for ACT eval."""
+        required = set(self.task_obs_keys) | {"ee_pos", "ee_quat"}
+        if self.usb_front_torch_renderer is not None:
+            required.add("tactile_force_field_right")
+        tf_obs = {}
+        for key in required:
+            if key not in obs:
+                continue
+            value = obs[key]
+            if not isinstance(value, torch.Tensor):
+                raise TypeError(f"Isaac Gym observation {key!r} is not a torch tensor")
+            if value.ndim >= 3 and value.shape[-1] == 3:
+                value = value.movedim(-1, 1)
+                if key in {"front", "side", "wrist", "wrist_2", "client"}:
+                    value = value.mul(self.light_factor).clamp(0.0, 1.0)
+            tf_obs[key] = value
+        if "ee_pos" not in tf_obs or "ee_quat" not in tf_obs:
+            raise KeyError("Isaac Gym GPU observation is missing ee_pos or ee_quat")
+        tf_obs["state"] = torch.cat((tf_obs["ee_pos"], tf_obs["ee_quat"]), dim=1)
+        if self._scene_depth_requested:
+            images = getattr(self.envs, '_last_camera_images', None)
+            if images is None or 'front_scene_depth' not in images:
+                raise RuntimeError('front_scene_depth camera image was not captured by Isaac Gym')
+            raw_depth = images['front_scene_depth'].to(dtype=tf_obs['state'].dtype)
+            valid = torch.isfinite(raw_depth) & (raw_depth > 0.0)
+            clipped = raw_depth.clamp(0.1, 2.0)
+            encoded = (1.0 / clipped - 1.0 / 2.0) / (1.0 / 0.1 - 1.0 / 2.0)
+            tf_obs['front_scene_depth'] = torch.where(valid, encoded, torch.zeros_like(encoded)).unsqueeze(1)
+        if self.usb_front_torch_renderer is not None:
+            include_depth = 'front_fingertip_depth' in self.task_obs_keys
+            include_saliency = 'front_tactile_saliency' in self.task_obs_keys
+            force_fields = None
+            if include_saliency:
+                if 'tactile_force_field_right' not in tf_obs:
+                    raise RuntimeError('RGB-S saliency requires tactile_force_field_right from Isaac Gym')
+                force_fields = tf_obs['tactile_force_field_right']
+                if force_fields.ndim != 4 or force_fields.shape[-1] != 3:
+                    # _transform_obs_data moves NHWC force fields to NCHW;
+                    # the GPU renderer consumes the native NHWC tensor.
+                    force_fields = obs['tactile_force_field_right']
+            tf_obs.update(self.usb_front_torch_renderer.render_batch(
+                tf_obs['state'], force_fields=force_fields,
+                include_depth=include_depth, include_saliency=include_saliency,
+            ))
+        return tf_obs
+
     def _apply_obs_by_keys(self, obs):
         task_obs = {key: obs[key] for key in self.task_obs_keys if key in obs}
         if self._initial_front_rgb is not None and 'front' in task_obs:
@@ -368,6 +442,9 @@ class MultipleIsaacEnvWrapper():
         if self._initial_front_scene_depth is not None and 'front_scene_depth' in task_obs:
             task_obs['front_scene_depth'] = self._initial_front_scene_depth
         return task_obs
+
+    def _apply_obs_by_keys_torch(self, obs):
+        return {key: obs[key] for key in self.task_obs_keys if key in obs}
 
     def _update_observation_space(self, observation_space):
         updated_observation_space = {}

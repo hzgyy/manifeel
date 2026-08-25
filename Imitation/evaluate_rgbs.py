@@ -28,6 +28,7 @@ import hydra
 import cv2
 import numpy as np
 import torch
+import torch.nn.functional as F
 import torchvision.transforms as transforms
 from hydra.utils import instantiate
 from omegaconf import DictConfig, OmegaConf
@@ -827,6 +828,89 @@ def preprocess_rgbs_perceptual(
     return processed_obs
 
 
+def _manifeel_component_key(kind: str) -> str:
+    keys = {
+        "rgb": "front",
+        "scene_depth": "front_scene_depth",
+        "scene_depth_rgb": "front_scene_depth",
+        "fingertip_depth": "front_fingertip_depth",
+        "fingertip_depth_rgb": "front_fingertip_depth",
+        "tactile_saliency": "front_tactile_saliency",
+    }
+    if kind not in keys:
+        raise ValueError(f"Unsupported GPU ManiFeel ACT component: {kind}")
+    return keys[kind]
+
+
+def _gpu_eval_stats(stats, device):
+    return {
+        "state_mean": torch.as_tensor(stats["state_mean"], device=device, dtype=torch.float32),
+        "state_std": torch.as_tensor(stats["state_std"], device=device, dtype=torch.float32),
+        "action_mean": torch.as_tensor(stats["action_mean"], device=device, dtype=torch.float32),
+        "action_std": torch.as_tensor(stats["action_std"], device=device, dtype=torch.float32),
+    }
+
+
+def _preprocess_manifeel_batch_gpu(obs, first_images, stats_gpu, cfg, visual_streams):
+    """Build ACT's ``N×streams×C×H×W`` input entirely on CUDA."""
+    device = obs["state"].device
+    state = (obs["state"] - stats_gpu["state_mean"]) / stats_gpu["state_std"].clamp_min(1e-8)
+    # This helper receives the root Hydra config, unlike the legacy CPU
+    # preprocessor which receives ``cfg.data`` directly.
+    image_size = tuple(int(value) for value in cfg.data.image_size)
+    first_stream_name = visual_streams[0].name if visual_streams else None
+    rgb_mean = torch.tensor((0.485, 0.456, 0.406), device=device).view(1, 3, 1, 1)
+    rgb_std = torch.tensor((0.229, 0.224, 0.225), device=device).view(1, 3, 1, 1)
+    streams = []
+    for stream in visual_streams:
+        channels = []
+        for component in stream.components:
+            kind = component.kind
+            if kind.startswith("zero"):
+                count = 1 if kind == "zero1" else 3
+                channels.append(torch.zeros((state.shape[0], count, *image_size), device=device))
+                continue
+            key = _manifeel_component_key(kind)
+            use_first = (bool(getattr(cfg.data, "use_low_freq_image", False))
+                         and stream.name == first_stream_name and component.time == "visual")
+            source = first_images if use_first else obs["images"]
+            if key not in source:
+                raise KeyError(f"ManiFeel GPU observation is missing {key!r} for {kind!r}.")
+            value = source[key]
+            if value.ndim != 4:
+                raise ValueError(f"Expected NCHW GPU tensor for {key!r}, got {tuple(value.shape)}")
+            value = F.interpolate(value, size=image_size, mode="bilinear", align_corners=False)
+            if kind == "rgb":
+                if value.shape[1] != 3:
+                    raise ValueError(f"ManiFeel front RGB must have 3 channels, got {value.shape[1]}")
+                value = (value - rgb_mean) / rgb_std
+            elif kind in {"scene_depth_rgb", "fingertip_depth_rgb"}:
+                value = value.repeat(1, 3, 1, 1)
+            # scalar depths stay [0,1]; tactile saliency retains normal
+            # [0,1] plus signed shear [-1,1].  No ImageNet transform here.
+            channels.append(value)
+        streams.append(torch.cat(channels, dim=1))
+    return {"state": state, "images": torch.stack(streams, dim=1)}
+
+
+def _gpu_policy_input_debug(obs, first_images, cfg, visual_streams):
+    """Copy only env000 components for optional OpenCV inspection."""
+    rendered = {}
+    first_stream_name = visual_streams[0].name if visual_streams else None
+    for stream in visual_streams:
+        item = {}
+        for component in stream.components:
+            if component.kind.startswith("zero"):
+                continue
+            source = first_images if (bool(getattr(cfg.data, "use_low_freq_image", False))
+                                      and stream.name == first_stream_name
+                                      and component.time == "visual") else obs["images"]
+            value = source[_manifeel_component_key(component.kind)][0].detach().float().cpu()
+            item[component.kind] = value.movedim(0, -1).numpy()
+        rendered[stream.name] = item
+    return rendered
+
+
 def reset_evaluation_random_state(env, seed: Optional[int]) -> None:
     """Reset evaluation RNGs so scheduled evaluations can reuse the same scenes."""
     if seed is None:
@@ -1102,6 +1186,143 @@ def _test_manifeel_batch(
     return success_tracker
 
 
+def _test_manifeel_batch_gpu(
+    model,
+    env,
+    stats,
+    cfg,
+    model_type,
+    device,
+    visual_streams,
+    site_map,
+    rgbs_params,
+    robot_mask,
+    object_mask,
+    depth_params,
+    fingertip_site_ids,
+    xyz_params,
+    fingertip_xyz_mask,
+    tangent_params,
+):
+    """Vectorized ManiFeel ACT evaluation with no per-step image CPU copies."""
+    del model_type, site_map, rgbs_params, robot_mask, object_mask, depth_params
+    del fingertip_site_ids, xyz_params, fingertip_xyz_mask, tangent_params
+    total_episodes = int(cfg.evaluate.num_episodes)
+    if total_episodes < 1:
+        raise ValueError(f"evaluate.num_episodes must be positive, got {total_episodes}.")
+    batch_size, max_timesteps = int(env.num_envs), int(env.max_step)
+    chunk_size, action_dim = int(cfg.model.chunk_size), env.get_action_dim()
+    stats_gpu = _gpu_eval_stats(stats, device)
+    success_tracker, completed = SuccessTracker(), 0
+    profile_gpu = bool(getattr(env, "profile_gpu_pipeline", False))
+    timing_events = {"preprocess": [], "act": [], "sim_and_modalities": []}
+    timing_stream = torch.cuda.current_stream(device) if profile_gpu else None
+    model.eval()
+
+    with tqdm(total=total_episodes, desc=f"ACT Isaac Gym GPU eval ({batch_size} envs)") as progress:
+        with torch.inference_mode():
+            while completed < total_episodes:
+                tracked = min(batch_size, total_episodes - completed)
+                active = torch.arange(batch_size, device=device) < tracked
+                obs = env.reset_batch_torch()
+                model_index = device.index if device.index is not None else torch.cuda.current_device()
+                env_index = (obs["state"].device.index if obs["state"].device.index is not None
+                             else torch.cuda.current_device())
+                if obs["state"].device.type != device.type or env_index != model_index:
+                    raise RuntimeError(
+                        "ACT model and ManiFeel Isaac Gym use different CUDA devices: "
+                        f"model={device}, env={obs['state'].device}. Set training.device and "
+                        "evaluate.env.isaacgym_overrides to the same CUDA ordinal."
+                    )
+                # Clone all requested visual tensors once at reset.  This is
+                # the @visual source; @live components continue using obs.
+                first_images = {key: value.clone() for key, value in obs["images"].items()}
+                all_time_actions = torch.zeros(
+                    (batch_size, max_timesteps, max_timesteps + chunk_size, action_dim), device=device
+                )
+                final_success = torch.zeros(batch_size, device=device, dtype=torch.bool)
+
+                for timestep in range(max_timesteps):
+                    if profile_gpu:
+                        preprocess_start = torch.cuda.Event(enable_timing=True)
+                        preprocess_end = torch.cuda.Event(enable_timing=True)
+                        act_start = torch.cuda.Event(enable_timing=True)
+                        act_end = torch.cuda.Event(enable_timing=True)
+                        sim_start = torch.cuda.Event(enable_timing=True)
+                        sim_end = torch.cuda.Event(enable_timing=True)
+                        preprocess_start.record(timing_stream)
+                    processed = _preprocess_manifeel_batch_gpu(
+                        obs, first_images, stats_gpu, cfg, visual_streams
+                    )
+                    if profile_gpu:
+                        preprocess_end.record(timing_stream)
+                    if bool(getattr(cfg.evaluate, "show_policy_input_view", False)):
+                        debug_images = _gpu_policy_input_debug(obs, first_images, cfg, visual_streams)
+                        if _maybe_show_policy_inputs(debug_images, visual_streams, cfg):
+                            cv2.destroyWindow("policy_input_rgbs")
+                            return success_tracker
+
+                    if profile_gpu:
+                        act_start.record(timing_stream)
+                    all_actions = model.get_action(processed)
+                    if profile_gpu:
+                        act_end.record(timing_stream)
+                    expected_shape = (batch_size, chunk_size, action_dim)
+                    if tuple(all_actions.shape) != expected_shape:
+                        raise RuntimeError(
+                            f"ACT batch action shape must be {expected_shape}, got {tuple(all_actions.shape)}."
+                        )
+                    all_time_actions[:, timestep, timestep:timestep + chunk_size] = all_actions
+                    action_history = all_time_actions[:, :, timestep]
+                    populated = torch.all(action_history != 0, dim=-1)
+                    weights = torch.exp(
+                        -0.01 * torch.arange(max_timesteps, device=device, dtype=action_history.dtype)
+                    ).unsqueeze(0) * populated.to(action_history.dtype)
+                    weights = weights / weights.sum(dim=1, keepdim=True).clamp_min(1.0)
+                    raw_actions = (action_history * weights.unsqueeze(-1)).sum(dim=1)
+                    raw_actions = raw_actions * active.unsqueeze(-1).to(raw_actions.dtype)
+                    actions = raw_actions * stats_gpu["action_std"] + stats_gpu["action_mean"]
+                    if profile_gpu:
+                        sim_start.record(timing_stream)
+                    obs, step_success, done, _ = env.step_batch_torch(actions)
+                    if profile_gpu:
+                        sim_end.record(timing_stream)
+                        # Querying elapsed time is deferred until the wave
+                        # ends so profiling does not synchronize every step.
+                        timing_events["preprocess"].append((preprocess_start, preprocess_end))
+                        timing_events["act"].append((act_start, act_end))
+                        timing_events["sim_and_modalities"].append((sim_start, sim_end))
+                    final_success |= step_success & active
+                    active &= ~done
+                    if not bool(active.any()):
+                        break
+
+                # This is the sole regular device→host copy in the fast path.
+                for success in final_success[:tracked].detach().cpu().tolist():
+                    success_tracker.update({"success": {"final_success": bool(success)}})
+                completed += tracked
+                progress.update(tracked)
+                rates = success_tracker.get_success_rates()
+                progress.set_postfix({key: f"{value * 100:.1f}%" for key, value in rates.items()})
+
+    if profile_gpu:
+        torch.cuda.synchronize(device)
+        timing_ms = {
+            name: sum(start.elapsed_time(end) for start, end in pairs)
+            for name, pairs in timing_events.items()
+        }
+        total_ms = sum(timing_ms.values())
+        print(
+            "[ACT GPU eval timing] "
+            + ", ".join(f"{name}={value / 1000.0:.2f}s" for name, value in timing_ms.items())
+            + f", accounted_total={total_ms / 1000.0:.2f}s"
+        )
+
+    if bool(getattr(cfg.evaluate, "show_policy_input_view", False)) and not _POLICY_INPUT_VIEW_DISABLED:
+        cv2.destroyWindow("policy_input_rgbs")
+    return success_tracker
+
+
 def test(
     model,
     env,
@@ -1124,6 +1345,12 @@ def test(
     if model_type not in {"act", "vitacformer"}:
         raise ValueError(f"evaluate_rgbs.py only supports act/vitacformer, got {model_type}")
 
+    if _is_manifeel_env(env) and bool(getattr(env, "gpu_observation_pipeline", False)):
+        return _test_manifeel_batch_gpu(
+            model, env, stats, cfg, model_type, device, visual_streams, site_map, rgbs_params,
+            robot_mask, object_mask, depth_params, fingertip_site_ids, xyz_params,
+            fingertip_xyz_mask, tangent_params,
+        )
     if _is_manifeel_env(env) and int(getattr(env, "num_envs", 1)) > 1:
         return _test_manifeel_batch(
             model, env, stats, cfg, model_type, device, visual_streams, site_map, rgbs_params,

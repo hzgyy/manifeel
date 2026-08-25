@@ -10,3 +10,12 @@ use_viewer: false
 # Number of Isaac Gym environments evaluated in parallel. num_episodes remains
 # the total number of rollouts to score.
 num_envs: 1
+# Keep Isaac Gym tensors, ACT preprocessing and actions on CUDA for parallel
+# evaluation. Set false to use the legacy NumPy/PIL path for comparisons.
+gpu_observation_pipeline: true
+# ACT ManiFeel supports only front visual streams; avoid rendering the unused
+# client/side/wrist regular cameras. TacSL force-field physics is unaffected.
+prune_unused_cameras: true
+# Optional CUDA-event breakdown (preprocess / ACT / simulation+modalities).
+# Keep false for throughput benchmarks.
+profile_gpu_pipeline: false
