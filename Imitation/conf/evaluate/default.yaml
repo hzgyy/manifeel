@@ -1,0 +1,7 @@
+# Evaluation configuration
+defaults:
+  - env: charger_env
+
+num_episodes: 50
+seed: 42
+checkpoint_path: null

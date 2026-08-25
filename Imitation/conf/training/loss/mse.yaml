@@ -1,0 +1,2 @@
+# MSE loss configuration
+_target_: torch.nn.MSELoss

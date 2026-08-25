@@ -1,0 +1,3 @@
+# Cosine annealing scheduler configuration
+_target_: torch.optim.lr_scheduler.CosineAnnealingLR
+T_max: 100

@@ -1,0 +1,11 @@
+defaults:
+  - data: default
+  - model: act
+  - training: default
+  - evaluate: default
+  - wandb: default
+  - hydra: default
+  - _self_
+
+exp_name: ???  # Must be specified on command line
+seed: 42

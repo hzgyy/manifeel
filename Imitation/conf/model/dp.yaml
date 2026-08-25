@@ -1,0 +1,44 @@
+# Minimal multimodal Diffusion Policy configuration.
+_target_: Imitation.models.dp.diffusion_policy.DiffusionPolicy
+
+# Vision backbone settings shared with ACT/VitacFormer.
+backbone: resnet50
+# Freeze the visual encoder by default; DP only trains the projection,
+# low-dimensional encoders, and denoiser in the first lightweight baseline.
+train_backbone: true
+dilation: false
+position_embedding: sine
+mask: false
+
+# Action horizon.
+chunk_size: 16
+action_exec_horizon: 8
+
+# Condition and denoiser sizes.
+hidden_dim: 256
+global_cond_dim: 512
+diffusion_step_embed_dim: 256
+# Two resolution levels keep common chunk sizes such as 50 and 100 aligned.
+down_dims: [512,1024,2048]
+kernel_size: 5
+n_groups: 8
+cond_predict_scale: false
+
+# Diffusion scheduler settings. Training uses DDPM noise; eval can use DDIM for speed.
+num_train_timesteps: 100
+num_inference_steps: 20
+eval_scheduler: ddim
+ddim_eta: 0.0
+beta_schedule: squaredcos_cap_v2
+prediction_type: epsilon
+clip_sample: false
+
+# Multimodal condition switches.
+use_tactile: true
+base_action_dim: 6
+
+# Dynamic dimensions filled from data/env at runtime.
+state_dim: null
+action_dim: null
+tactile_dim: null
+camera_names: null

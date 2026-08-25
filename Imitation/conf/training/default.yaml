@@ -1,0 +1,35 @@
+# Training configuration
+defaults:
+  - optimizer: adamw
+  - scheduler: cosine
+  - loss: mse
+
+# Batch and workers
+batch_size: 32
+num_epochs: 30
+num_workers: 4
+device: cuda
+
+# Loss weights
+base_pose_weight: 1.0
+finger_weight: 1.0
+
+# Gradient clipping
+grad_clip: 1.0
+
+# Logging
+log_freq: 10
+
+# Simulation evaluation settings
+eval_mode: epoch  # Evaluate by 'epoch' or 'step'
+eval_interval: 10  # Evaluate every N epochs or global steps depending on eval_mode
+eval_last_n_epochs: 0  # If positive, only evaluate within the final N epochs (epoch mode only)
+num_eval_episodes: 50  # Number of episodes per evaluation
+final_eval: true  # Run one final evaluation at the end if the last interval was not reached
+top_k_checkpoints: 5  # Keep top-K checkpoints based on success rate
+bottom_k_checkpoints: 3  # Keep bottom-K checkpoints based on success rate
+primary_metric: final_success  # Primary success metric for ranking/checkpointing
+
+# Early stopping (based on success rate)
+early_stopping_patience: 5  # Patience counted in number of evaluations without improvement
+early_stopping_mode: max  # 'max' for success rate (higher is better)

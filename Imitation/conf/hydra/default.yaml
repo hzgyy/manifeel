@@ -1,0 +1,6 @@
+run:
+  dir: logs/${exp_name}/${now:%m-%d-%H-%M}
+
+sweep:
+  dir: logs/${exp_name}/multirun/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  subdir: ${hydra.job.num}

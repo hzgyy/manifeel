@@ -1,0 +1,2 @@
+# Huber (Smooth L1) loss configuration
+_target_: torch.nn.SmoothL1Loss

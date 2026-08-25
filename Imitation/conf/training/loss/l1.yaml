@@ -1,0 +1,2 @@
+# L1 loss configuration
+_target_: torch.nn.L1Loss

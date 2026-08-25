@@ -1,0 +1,33 @@
+# VitacFormer: Vision-Tactile Transformer model configuration
+_target_: Imitation.models.act.vitacformer.VitacFormer
+
+# Backbone settings
+backbone: resnet50
+train_backbone: true
+dilation: false
+position_embedding: sine
+
+# Transformer architecture
+hidden_dim: 256
+enc_layers: 4
+dec_layers: 6
+dim_feedforward: 2048
+dropout: 0.1
+nheads: 8
+pre_norm: false
+
+# Action chunk size
+chunk_size: 100
+num_tac_queries: 0
+
+# Explicit CVAE latent sampling seed. Set to null to use PyTorch's global RNG.
+latent_seed: 42
+
+# Other settings
+mask: false
+
+# Dynamic dimensions (set at runtime from data)
+state_dim: null
+action_dim: null
+tactile_dim: null
+camera_names: null

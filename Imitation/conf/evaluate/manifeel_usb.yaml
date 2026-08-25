@@ -1,0 +1,6 @@
+defaults:
+  - env: manifeel_usb
+
+num_episodes: 50
+seed: 42
+checkpoint_path: null
