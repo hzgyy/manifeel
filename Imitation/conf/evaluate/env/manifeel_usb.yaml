@@ -7,3 +7,6 @@ isaacgym_overrides: []
 seed: ${evaluate.seed}
 max_steps: 300
 use_viewer: false
+# Number of Isaac Gym environments evaluated in parallel. num_episodes remains
+# the total number of rollouts to score.
+num_envs: 1

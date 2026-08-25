@@ -904,6 +904,204 @@ def _prepare_policy_input(
     return obs_processed, obs_for_model["rgbs_images"]
 
 
+def _prepare_policy_input_batch(
+    env,
+    obs,
+    first_images,
+    first_visual_caches,
+    stats,
+    cfg,
+    model_type,
+    device,
+    visual_streams,
+    site_map,
+    rgbs_params,
+    robot_mask,
+    object_mask,
+    depth_params=None,
+    fingertip_site_ids=None,
+    xyz_params=None,
+    fingertip_xyz_mask=None,
+    tangent_params=None,
+):
+    """Assemble one ACT inference batch from vectorized ManiFeel observations."""
+    batch_size = int(env.num_envs)
+    processed_items = []
+    rgbs_items = []
+    for index in range(batch_size):
+        item_obs = {
+            "state": np.asarray(obs["state"][index], dtype=np.float32),
+            "images": {"front": np.asarray(obs["images"]["front"][index])},
+        }
+        processed, rgbs_images = _prepare_policy_input(
+            env.get_env_view(index),
+            item_obs,
+            item_obs["images"],
+            first_images[index],
+            stats,
+            cfg,
+            model_type,
+            device,
+            visual_streams,
+            site_map,
+            rgbs_params,
+            robot_mask,
+            object_mask,
+            depth_params,
+            fingertip_site_ids,
+            xyz_params,
+            fingertip_xyz_mask,
+            tangent_params,
+            first_visual_caches[index],
+        )
+        processed_items.append(processed)
+        rgbs_items.append(rgbs_images)
+
+    keys = processed_items[0].keys()
+    return {key: torch.cat([item[key] for item in processed_items], dim=0) for key in keys}, rgbs_items
+
+
+def _test_manifeel_batch(
+    model,
+    env,
+    stats,
+    cfg,
+    model_type,
+    device,
+    visual_streams,
+    site_map,
+    rgbs_params,
+    robot_mask,
+    object_mask,
+    depth_params,
+    fingertip_site_ids,
+    xyz_params,
+    fingertip_xyz_mask,
+    tangent_params,
+):
+    """Evaluate a fixed number of episodes in waves of Isaac Gym environments."""
+    total_episodes = int(cfg.evaluate.num_episodes)
+    if total_episodes < 1:
+        raise ValueError(f"evaluate.num_episodes must be positive, got {total_episodes}.")
+
+    batch_size = int(env.num_envs)
+    max_timesteps = int(env.max_step)
+    chunk_size = int(cfg.model.chunk_size)
+    action_dim = env.get_action_dim()
+    success_tracker = SuccessTracker()
+    completed = 0
+    model.eval()
+
+    with tqdm(total=total_episodes, desc=f"ACT Isaac Gym eval ({batch_size} envs)") as progress:
+        with torch.no_grad():
+            while completed < total_episodes:
+                tracked = min(batch_size, total_episodes - completed)
+                active = np.arange(batch_size) < tracked
+                obs = env.reset_batch()
+                first_images = [
+                    {key: np.asarray(value[index]).copy() for key, value in obs["images"].items()}
+                    for index in range(batch_size)
+                ]
+                first_visual_caches = [{} for _ in range(batch_size)]
+                if bool(getattr(cfg.data, "use_low_freq_image", False)):
+                    for index in range(batch_size):
+                        item_obs = {
+                            "state": obs["state"][index],
+                            "images": {"front": obs["images"]["front"][index]},
+                        }
+                        first_visual_caches[index] = _build_first_visual_cache(
+                            env.get_env_view(index),
+                            first_images[index],
+                            item_obs,
+                            visual_streams,
+                            site_map,
+                            rgbs_params,
+                            robot_mask,
+                            object_mask,
+                            depth_params,
+                            fingertip_site_ids,
+                            xyz_params,
+                            fingertip_xyz_mask,
+                            tangent_params,
+                        )
+
+                all_time_actions = torch.zeros(
+                    (batch_size, max_timesteps, max_timesteps + chunk_size, action_dim),
+                    device=device,
+                )
+                final_success = np.zeros(batch_size, dtype=bool)
+
+                with torch.inference_mode():
+                    for timestep in range(max_timesteps):
+                        processed, rgbs_items = _prepare_policy_input_batch(
+                            env,
+                            obs,
+                            first_images,
+                            first_visual_caches,
+                            stats,
+                            cfg,
+                            model_type,
+                            device,
+                            visual_streams,
+                            site_map,
+                            rgbs_params,
+                            robot_mask,
+                            object_mask,
+                            depth_params,
+                            fingertip_site_ids,
+                            xyz_params,
+                            fingertip_xyz_mask,
+                            tangent_params,
+                        )
+                        # Interactive policy-input inspection is intentionally
+                        # restricted to env000 in a vectorized rollout.
+                        if _maybe_show_policy_inputs(rgbs_items[0], visual_streams, cfg):
+                            cv2.destroyWindow("policy_input_rgbs")
+                            return success_tracker
+
+                        all_actions = model.get_action(processed)
+                        expected_shape = (batch_size, chunk_size, action_dim)
+                        if tuple(all_actions.shape) != expected_shape:
+                            raise RuntimeError(
+                                f"ACT batch action shape must be {expected_shape}, got {tuple(all_actions.shape)}."
+                            )
+                        all_time_actions[:, timestep, timestep:timestep + chunk_size] = all_actions
+
+                        action_history = all_time_actions[:, :, timestep]
+                        populated = torch.all(action_history != 0, dim=-1)
+                        weights = torch.exp(
+                            -0.01 * torch.arange(max_timesteps, device=device, dtype=action_history.dtype)
+                        ).unsqueeze(0) * populated.to(action_history.dtype)
+                        weights = weights / weights.sum(dim=1, keepdim=True).clamp_min(1.0)
+                        raw_actions = (action_history * weights.unsqueeze(-1)).sum(dim=1)
+                        raw_actions[torch.from_numpy(~active).to(device)] = 0.0
+                        actions = denormalize_action(
+                            raw_actions.cpu().numpy(),
+                            stats["action_mean"],
+                            stats["action_std"],
+                        )
+
+                        obs, step_success, done, _ = env.step_batch(actions)
+                        # Completed environments may already have been reset
+                        # internally by Isaac Gym. Only score the rollout that
+                        # was active at this timestep.
+                        final_success[active] |= np.asarray(step_success, dtype=bool)[active]
+                        active &= ~np.asarray(done, dtype=bool)
+                        if not active.any():
+                            break
+
+                for index in range(tracked):
+                    success_tracker.update({"success": {"final_success": bool(final_success[index])}})
+                completed += tracked
+                progress.update(tracked)
+                rates = success_tracker.get_success_rates()
+                progress.set_postfix({key: f"{value * 100:.1f}%" for key, value in rates.items()})
+
+    if bool(getattr(cfg.evaluate, "show_policy_input_view", False)) and not _POLICY_INPUT_VIEW_DISABLED:
+        cv2.destroyWindow("policy_input_rgbs")
+    return success_tracker
+
+
 def test(
     model,
     env,
@@ -925,6 +1123,13 @@ def test(
     """Run RGB-S simulation evaluation for ACT/VitacFormer."""
     if model_type not in {"act", "vitacformer"}:
         raise ValueError(f"evaluate_rgbs.py only supports act/vitacformer, got {model_type}")
+
+    if _is_manifeel_env(env) and int(getattr(env, "num_envs", 1)) > 1:
+        return _test_manifeel_batch(
+            model, env, stats, cfg, model_type, device, visual_streams, site_map, rgbs_params,
+            robot_mask, object_mask, depth_params, fingertip_site_ids, xyz_params,
+            fingertip_xyz_mask, tangent_params,
+        )
 
     max_timesteps = int(env.max_step)
     chunk_size = int(cfg.model.chunk_size)

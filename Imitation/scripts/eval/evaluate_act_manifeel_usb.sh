@@ -15,6 +15,7 @@ GRAPHICS_DEVICE_ID="${GRAPHICS_DEVICE_ID:-${GPU_INDEX}}"
 EVAL_SEED="${EVAL_SEED:-42}"
 CHUNK_SIZE="${CHUNK_SIZE:-50}"
 NUM_EPISODES="${NUM_EPISODES:-50}"
+NUM_ENVS="${NUM_ENVS:-1}"
 MAX_STEPS="${MAX_STEPS:-300}"
 USE_LOW_FREQ_IMAGE="${USE_LOW_FREQ_IMAGE:-true}"
 USE_VIEWER="${USE_VIEWER:-false}"
@@ -42,6 +43,7 @@ python Imitation/evaluate_rgbs.py \
   evaluate.seed="${EVAL_SEED}" \
   evaluate.checkpoint_path="${CHECKPOINT_PATH}" \
   evaluate.num_episodes="${NUM_EPISODES}" \
+  evaluate.env.num_envs="${NUM_ENVS}" \
   evaluate.env.max_steps="${MAX_STEPS}" \
   evaluate.env.use_viewer="${USE_VIEWER}" \
   "evaluate.env.isaacgym_overrides=[\"sim_device=cuda:${GPU_INDEX}\",\"rl_device=cuda:${GPU_INDEX}\",\"graphics_device_id=${GRAPHICS_DEVICE_ID}\"]"

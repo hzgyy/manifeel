@@ -26,8 +26,24 @@ from Imitation.perception.visual_inputs import (
 )
 
 
+class _ManifeelEnvView:
+    """One vectorized Isaac Gym environment as an ACT visual-input source."""
+
+    is_manifeel_isaacgym = True
+
+    def __init__(self, parent, index: int):
+        self._parent = parent
+        self._index = index
+
+    def get_action_dim(self) -> int:
+        return self._parent.get_action_dim()
+
+    def get_visual_component(self, kind: str, base_camera: str, rgb_images=None) -> np.ndarray:
+        return self._parent.get_visual_component_at(kind, base_camera, self._index)
+
+
 class ManifeelIsaacGymEnv:
-    """Single USB environment using ManiFeel's native observation generators."""
+    """ACT-facing USB environment with optional Isaac Gym vectorization."""
 
     is_manifeel_isaacgym = True
 
@@ -40,6 +56,7 @@ class ManifeelIsaacGymEnv:
         seed: int = 42,
         max_steps: int = 300,
         use_viewer: bool = False,
+        num_envs: int = 1,
     ):
         # Isaac Gym itself is imported by the entrypoints before torch.  Import
         # the wrapper lazily so legacy MuJoCo-only workflows need not load it.
@@ -48,8 +65,16 @@ class ManifeelIsaacGymEnv:
         self.dataset_path = str(dataset_path)
         self.visual_streams = parse_visual_streams(str(visual_streams))
         self.max_step = int(max_steps)
+        self.num_envs = int(num_envs)
+        if self.num_envs < 1:
+            raise ValueError(f"evaluate.env.num_envs must be positive, got {self.num_envs}.")
+        if use_viewer and self.num_envs != 1:
+            raise ValueError(
+                "Isaac Gym viewer is supported only with evaluate.env.num_envs=1. "
+                "Use headless parallel evaluation, or set num_envs=1 for interactive debugging."
+            )
         self._seed_value = int(seed)
-        self._episode_success = False
+        self._episode_success = np.zeros(self.num_envs, dtype=bool)
         self._latest_raw_obs = None
 
         if isinstance(isaacgym_overrides, str):
@@ -66,7 +91,7 @@ class ManifeelIsaacGymEnv:
                 overrides=list(isaacgym_overrides or []),
             )
             OmegaConf.set_struct(cfg, False)
-            cfg.num_envs = 1
+            cfg.num_envs = self.num_envs
             cfg.headless = not bool(use_viewer)
             cfg.force_render = True
             cfg.capture_video = False
@@ -138,36 +163,15 @@ class ManifeelIsaacGymEnv:
             raise ValueError(f"Expected CHW observation, got {array.shape}")
         return np.moveaxis(array, 0, -1)
 
-    def _adapt_observation(self, raw_obs: Dict) -> Dict:
-        self._latest_raw_obs = raw_obs
-        if "front" not in raw_obs or "state" not in raw_obs:
-            raise KeyError("ManiFeel Isaac Gym observation must contain front and state.")
-        return {
-            "state": np.asarray(raw_obs["state"][0], dtype=np.float32),
-            "images": {"front": self._to_hwc(raw_obs["front"][0])},
-        }
+    @staticmethod
+    def _to_batched_hwc(chw: np.ndarray) -> np.ndarray:
+        array = np.asarray(chw, dtype=np.float32)
+        if array.ndim != 4:
+            raise ValueError(f"Expected NCHW observation, got {array.shape}")
+        return np.moveaxis(array, 1, -1)
 
-    def reset(self) -> Dict:
-        self._episode_success = False
-        return self._adapt_observation(self._wrapper.reset())
-
-    def step(self, action):
-        action = np.asarray(action, dtype=np.float32).reshape(-1)
-        if action.size != self.get_action_dim():
-            raise ValueError(f"ACT emitted {action.size} action values; ManiFeel USB requires 6.")
-        raw_obs, reward, done, _ = self._wrapper.step(action[None, :])
-        success = bool(np.asarray(reward).reshape(-1)[0] > 0.5)
-        self._episode_success = self._episode_success or success
-        terminal = bool(np.asarray(done).reshape(-1)[0])
-        info = {"success": {"final_success": self._episode_success}}
-        return self._adapt_observation(raw_obs), float(success), terminal, info
-
-    def get_visual_component(self, kind: str, base_camera: str, rgb_images=None) -> np.ndarray:
-        """Return a current raw HWC visual component for ``evaluate_rgbs.py``."""
-        if base_camera != "front":
-            raise ValueError(f"ManiFeel USB adapter exposes only front, got {base_camera!r}.")
-        if self._latest_raw_obs is None:
-            raise RuntimeError("Call reset() before requesting visual components.")
+    @staticmethod
+    def _component_key(kind: str) -> str:
         key_by_kind = {
             "rgb": "front",
             "scene_depth": "front_scene_depth",
@@ -178,10 +182,87 @@ class ManifeelIsaacGymEnv:
         }
         if kind not in key_by_kind:
             raise ValueError(f"Unsupported ManiFeel ACT visual component: {kind}")
-        key = key_by_kind[kind]
+        return key_by_kind[kind]
+
+    def _adapt_batch_observation(self, raw_obs: Dict) -> Dict:
+        self._latest_raw_obs = raw_obs
+        if "front" not in raw_obs or "state" not in raw_obs:
+            raise KeyError("ManiFeel Isaac Gym observation must contain front and state.")
+        state = np.asarray(raw_obs["state"], dtype=np.float32)
+        front = self._to_batched_hwc(raw_obs["front"])
+        if state.shape[0] != self.num_envs or front.shape[0] != self.num_envs:
+            raise RuntimeError(
+                f"Isaac Gym batch size mismatch: expected {self.num_envs}, "
+                f"got state={state.shape}, front={front.shape}."
+            )
+        return {"state": state, "images": {"front": front}}
+
+    def _adapt_observation(self, raw_obs: Dict) -> Dict:
+        batch = self._adapt_batch_observation(raw_obs)
+        return {
+            "state": batch["state"][0],
+            "images": {"front": batch["images"]["front"][0]},
+        }
+
+    def reset(self) -> Dict:
+        self._episode_success.fill(False)
+        # Preserve the legacy setup API used before test() dispatches to the
+        # vectorized evaluator. For num_envs>1 this resets every environment
+        # but exposes env000 only; evaluation itself uses reset_batch().
+        return self._adapt_observation(self._wrapper.reset())
+
+    def reset_batch(self) -> Dict:
+        self._episode_success.fill(False)
+        return self._adapt_batch_observation(self._wrapper.reset())
+
+    def step(self, action):
+        if self.num_envs != 1:
+            raise RuntimeError("Use step_batch() when evaluate.env.num_envs > 1.")
+        action = np.asarray(action, dtype=np.float32).reshape(-1)
+        if action.size != self.get_action_dim():
+            raise ValueError(f"ACT emitted {action.size} action values; ManiFeel USB requires 6.")
+        raw_obs, reward, done, _ = self._wrapper.step(action[None, :])
+        success = bool(np.asarray(reward).reshape(-1)[0] > 0.5)
+        self._episode_success[0] |= success
+        terminal = bool(np.asarray(done).reshape(-1)[0])
+        info = {"success": {"final_success": bool(self._episode_success[0])}}
+        return self._adapt_observation(raw_obs), float(success), terminal, info
+
+    def step_batch(self, actions):
+        actions = np.asarray(actions, dtype=np.float32)
+        expected_shape = (self.num_envs, self.get_action_dim())
+        if actions.shape != expected_shape:
+            raise ValueError(f"ACT batch action shape must be {expected_shape}, got {actions.shape}.")
+        raw_obs, reward, done, _ = self._wrapper.step(actions)
+        success = np.asarray(reward, dtype=np.float32).reshape(self.num_envs) > 0.5
+        self._episode_success |= success
+        return (
+            self._adapt_batch_observation(raw_obs),
+            success,
+            np.asarray(done, dtype=bool).reshape(self.num_envs),
+            {"success": {"final_success": self._episode_success.copy()}},
+        )
+
+    def get_visual_component(self, kind: str, base_camera: str, rgb_images=None) -> np.ndarray:
+        """Return a current raw HWC visual component for ``evaluate_rgbs.py``."""
+        return self.get_visual_component_at(kind, base_camera, 0)
+
+    def get_visual_component_at(self, kind: str, base_camera: str, index: int) -> np.ndarray:
+        if base_camera != "front":
+            raise ValueError(f"ManiFeel USB adapter exposes only front, got {base_camera!r}.")
+        if self._latest_raw_obs is None:
+            raise RuntimeError("Call reset() before requesting visual components.")
+        if not 0 <= int(index) < self.num_envs:
+            raise IndexError(f"Environment index {index} is outside [0, {self.num_envs}).")
+        key = self._component_key(kind)
         if key not in self._latest_raw_obs:
             raise KeyError(f"Current Isaac Gym observation is missing {key!r}.")
-        return self._to_hwc(self._latest_raw_obs[key][0])
+        return self._to_hwc(self._latest_raw_obs[key][index])
+
+    def get_env_view(self, index: int) -> _ManifeelEnvView:
+        if not 0 <= int(index) < self.num_envs:
+            raise IndexError(f"Environment index {index} is outside [0, {self.num_envs}).")
+        return _ManifeelEnvView(self, int(index))
 
     def close(self):
         # ManiFeel's wrapper currently owns no explicit close implementation.
